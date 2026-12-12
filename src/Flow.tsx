@@ -16,6 +16,7 @@ import {
   distribution,
   indices,
   measure,
+  layerDevice,
   pretty,
   route,
   thinking,
@@ -48,7 +49,7 @@ function LayerRail({
         </h3>
         <span>
           {frame ? 'Pass ' + (frame.pass + 1) + ' · ' : ''}
-          {layer > gpu ? 'CPU' : 'GPU'} · {frame === undefined ? 'Ready' : frame.action}
+          {layerDevice(s, layer)} · {frame === undefined ? 'Ready' : frame.action}
         </span>
       </div>
       <div className="layer-dots">
@@ -57,7 +58,7 @@ function LayerRail({
             key={i}
             aria-label={'Go to layer ' + (i + 1)}
             aria-current={i + 1 === layer}
-            title={'Layer ' + (i + 1) + (i < gpu ? ' · GPU' : ' · CPU')}
+            title={'Layer ' + (i + 1) + ' · ' + layerDevice(s, i + 1)}
             className={(i < gpu ? 'gpu-dot' : 'cpu-dot') + (frame && i < layer ? ' passed' : '')}
             onClick={() => jump(i + 1)}
           />
@@ -196,44 +197,51 @@ function Router({ s, layer, frame, lit }: Pick<MapProps, 's' | 'frame' | 'layer'
 function Bus({ s, frame, layer }: Pick<MapProps, 's' | 'frame' | 'layer'>) {
   const cpu = layer > s.layers - s.cpu
   const { misses, evicted, pending } = route(s, frame, layer)
+  const fetching = frame?.stage === 'fetch'
   const moving = !!misses.length && (frame?.stage === 'transfer' || frame?.stage === 'sweep')
-  const { volume, ms } = transfer(s, misses.length)
+  const { volume, ms, bytes } = transfer(s, misses.length)
   const total = transfer(s, frame?.copied ?? 0)
   return (
     <>
       <div className="row">
         <h3>
           <MemoryStick />
-          PCIe
+          {fetching ? 'SSD read' : 'PCIe'}
         </h3>
-        <small>{s.link} GB/s</small>
+        <small>{fetching ? s.disk : s.link} GB/s</small>
       </div>
       <div className="bus">
         <span>
           <HardDrive />
-          RAM
+          {fetching ? 'SSD' : 'RAM'}
         </span>
         <div>
           <small>{cpu ? 'CPU layer' : misses.length ? volume : '0 MiB'}</small>
-          <div className="wire">{moving && <b key={frame?.pass}>#{misses[0] + 1}</b>}</div>
+          <div className="wire">{(fetching || moving) && <b key={frame?.pass}>#{misses[0] + 1}</b>}</div>
           <small>
-            {cpu ? 'Local' : misses.length ? ms.toFixed(2) + ' ms est.' : s.experts ? 'Cache hit' : 'Local'}
+            {cpu
+              ? 'Local'
+              : misses.length
+                ? (fetching ? bytes / (s.disk * 1e6) : ms).toFixed(2) + ' ms est.'
+                : s.experts
+                  ? 'Cache hit'
+                  : 'Local'}
           </small>
         </div>
         <span>
           <Cpu />
-          GPU
+          {fetching ? 'RAM' : 'GPU'}
         </span>
       </div>
       <small>
         {cpu
-          ? 'Weights stay in RAM'
+          ? 'Weights from ' + s.backing
           : !s.experts
             ? 'Dense weights in VRAM'
             : moving && pending
               ? 'Replacing ' + evicted.length + ' idle experts'
               : frame
-                ? 'Pass so far · ' + total.ms.toFixed(2) + ' ms est.'
+                ? 'PCIe so far · ' + total.ms.toFixed(2) + ' ms est.'
                 : 'Estimate per layer'}
       </small>
     </>
@@ -372,7 +380,7 @@ export function Flow({
 }) {
   const { s, frame, select, layer } = map
   const stage = frame?.stage
-  const routing = frame?.part === 'experts' || stage === 'transfer' || stage === 'sweep'
+  const routing = frame?.part === 'experts' || stage === 'transfer' || stage === 'fetch' || stage === 'sweep'
   const reading = stage === 'read' || stage === 'sweep'
   const writing = stage === 'prefill' || stage === 'write' || stage === 'reason'
   const source = frame?.input ?? run.prompt.at(-1)
@@ -429,7 +437,9 @@ export function Flow({
             <div className={'edge across' + (stage === 'transfer' ? ' back' : '')} />
             <button
               className={node(
-                stage === 'transfer' || (stage === 'sweep' && !!frame?.routes[layer - 1].misses.length),
+                stage === 'fetch' ||
+                  stage === 'transfer' ||
+                  (stage === 'sweep' && !!frame?.routes[layer - 1].misses.length),
               )}
               onClick={() => select('bus')}
             >

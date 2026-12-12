@@ -14,6 +14,7 @@ import {
 import { Probabilities } from './TokenCharts'
 import {
   models,
+  devices,
   preset,
   bitsLabel,
   thinking,
@@ -129,7 +130,7 @@ export function Segments<T extends string | number>({
   )
 }
 
-function Slider({
+export function Slider({
   label,
   min,
   max,
@@ -225,7 +226,84 @@ function ModelSelect({ s, update }: ControlsProps) {
   )
 }
 
-const advancedTabs = ['Architecture', 'Runtime', 'Sampling']
+export function Cards({ s, update }: ControlsProps) {
+  return (
+    <Segments
+      label="GPUs"
+      value={s.cards}
+      options={[1, 2, 4]}
+      onChange={(cards) => update({ cards, cpu: Math.min(s.cpu, s.layers - cards) }, 'stack')}
+    />
+  )
+}
+
+export function MachineSettings({ s, update }: ControlsProps) {
+  return (
+    <>
+      <div className="select-wrap">
+        <select
+          aria-label="GPU model"
+          value={s.gpu}
+          onChange={(e) => update({ gpu: +e.target.value }, 'memory')}
+        >
+          {devices.map((d, i) => (
+            <option key={d.name} value={i}>
+              {d.name} · {d.memory} GiB · {d.bandwidth} GB/s
+            </option>
+          ))}
+        </select>
+        <ChevronDown />
+      </div>
+      <Cards s={s} update={update} />
+      <Slider
+        label="Layers on CPU"
+        min={0}
+        max={s.layers - s.cards}
+        value={s.cpu}
+        onChange={(cpu) => update({ cpu }, 'stack')}
+      />
+      <Segments
+        label="Offloaded weights"
+        options={['RAM', 'SSD']}
+        value={s.backing}
+        onChange={(backing) => update({ backing }, 'memory')}
+      />
+      <Segments
+        label="SSD read speed"
+        value={s.disk}
+        options={[1, 3, 5, 7]}
+        display={(v) => v + ' GB/s'}
+        onChange={(disk) => update({ disk }, 'memory')}
+      />
+      <Segments
+        label="RAM bandwidth"
+        value={s.ram}
+        options={[30, 60, 120, 240]}
+        display={(v) => v + ' GB/s'}
+        onChange={(ram) => update({ ram }, 'memory')}
+      />
+      <Segments
+        label="Effective PCIe bandwidth"
+        value={s.link}
+        options={[8, 16, 24, 48]}
+        display={(v) => v + ' GB/s'}
+        onChange={(link) => update({ link }, 'bus')}
+      />
+      <Segments
+        label="Compute budget per GPU"
+        value={s.compute}
+        options={[20, 40, 80, 160]}
+        display={(v) => v + ' TFLOP/s'}
+        onChange={(compute) => update({ compute }, 'stack')}
+      />
+      <p>
+        Reduce the expert cache or assign layers to the CPU to offload weights. SSD streams them through a RAM
+        buffer on demand. Each GPU keeps at least one layer.
+      </p>
+    </>
+  )
+}
+const advancedTabs = ['Architecture', 'Runtime', 'Sampling', 'Hardware']
 function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
   const [tab, setTab] = useState(0)
   const { m, active, total } = measure(s)
@@ -250,7 +328,7 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
               min={8}
               max={64}
               value={s.layers}
-              onChange={(layers) => update({ layers, cpu: Math.min(s.cpu, layers - 1) }, 'stack')}
+              onChange={(layers) => update({ layers, cpu: Math.min(s.cpu, layers - s.cards) }, 'stack')}
             />
             <Segments
               label="Hidden dimension"
@@ -318,7 +396,7 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
             <Slider
               label="Layers on CPU"
               min={0}
-              max={s.layers - 1}
+              max={s.layers - s.cards}
               value={s.cpu}
               onChange={(cpu) => update({ cpu }, 'stack')}
             />
@@ -338,11 +416,12 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
               toggle={() => update({ flash: !s.flash }, 'activation')}
             />
             <p>
-              Offloaded weights live in system RAM. A smaller expert cache saves GPU memory but can require
-              more transfers on each pass.
+              Choose RAM or SSD for offloaded weights under Hardware. A smaller expert cache saves GPU memory
+              but can require more transfers on each pass.
             </p>
           </>
         )}
+        {tab === 3 && <MachineSettings s={s} update={update} />}
         {tab === 2 && (
           <>
             <div className="sampler-demo">

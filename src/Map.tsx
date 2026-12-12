@@ -488,8 +488,8 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
 }
 
 export function MemoryMap({ s, part, select, frame }: MapProps) {
-  const { used, parts, device, host, kvPerToken, capacity: slotsReserved } = measure(s)
-  const capacity = Math.max(used, device.memory)
+  const { used, parts, totalMemory, exceeds, largest, host, kvPerToken, capacity: slotsReserved } = measure(s)
+  const capacity = Math.max(used, totalMemory)
   const count = 320
   // Assign fractional tiles by cumulative allocation to keep all regions contiguous.
   let allocated = 0
@@ -503,9 +503,12 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
       <div className="row">
         <h2>GPU allocation</h2>
         <small>
-          {size(used)} / {device.memory} GiB
+          {size(used)} / {totalMemory} GiB
         </small>
       </div>
+      {exceeds && s.cards > 1 && (
+        <div className="warning">GPU {largest.id + 1} exceeds its individual capacity.</div>
+      )}
       <div className="pages">
         {indices(count).map((i) => {
           const p = slots[i]
@@ -515,7 +518,7 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
       <div className="row">
         <small>≈ {size(capacity / count)} per tile</small>
         <small>
-          {size(Math.abs(device.memory - used))} {used > device.memory ? 'over capacity' : 'free'}
+          {size(Math.abs(totalMemory - used))} {used > totalMemory ? 'over capacity' : 'free'}
         </small>
       </div>
       <div className="allocations">
@@ -539,7 +542,9 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
           }}
         />
       </div>
-      <p>System RAM · {size(host)} of weights offloaded</p>
+      <p>
+        {s.backing} · {size(host)} of weights offloaded
+      </p>
     </div>
   )
 }

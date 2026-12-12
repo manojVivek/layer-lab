@@ -1,0 +1,454 @@
+import { useState, useEffect, useMemo } from 'react'
+import { ArrowRight, CircleHelp, Download, Settings2, TriangleAlert } from 'lucide-react'
+import { Cards, Dialog, MachineSettings, Slider, type ControlsProps } from './Controls'
+import { indices, layerDevice, size, type Run, type Frame } from './simulation'
+import { estimate, milliseconds } from './performance'
+import './hardware.css'
+
+type Report = ReturnType<typeof estimate>
+
+function Board({ type }: { type: 'ssd' | 'ram' | 'cpu' | 'gpu' }) {
+  const chip = type === 'cpu' || type === 'gpu'
+  const fill = { ssd: '#b9d9fc', ram: '#91e0cb', cpu: '#ffc391', gpu: '#bfb1ff' }[type]
+  return (
+    <svg
+      className={'board board-' + type}
+      viewBox="0 0 100 72"
+      fill="none"
+      stroke="#373846"
+      strokeLinejoin="round"
+      strokeWidth="1.4"
+      aria-hidden
+    >
+      {chip ? (
+        <g>
+          {[0, 90, 180, 270].map((a) => (
+            <g key={a} transform={`rotate(${a} 50 36)`}>
+              {indices(9).map((i) => (
+                <path key={i} d={`M${30 + 5 * i} 1v9`} />
+              ))}
+            </g>
+          ))}
+          <rect x="21" y="7" width="58" height="58" rx="6" fill={fill} />
+          <rect x="27" y="13" width="46" height="46" rx="4" fill="#fff" fillOpacity=".5" />
+          {indices(16).map((i) => (
+            <rect
+              key={i}
+              className="core"
+              style={{ animationDelay: -i * 0.135 + 's' }}
+              x={31 + (i % 4) * 10}
+              y={17 + Math.floor(i / 4) * 10}
+              width="8"
+              height="8"
+              rx="1"
+              fill={fill}
+              strokeWidth=".8"
+            />
+          ))}
+        </g>
+      ) : (
+        <g>
+          {[0, 1].map((n) => (
+            <g key={n} transform={`translate(${n * 4} ${n * 25})`}>
+              <rect x="2" y="7" width="92" height="30" rx="3" fill={fill} />
+              {indices(11).map((i) => (
+                <path key={i} d={`M${8 + i * 7} 32v5h4v-5Z`} fill="#ffde86" strokeWidth=".8" />
+              ))}
+              {indices(type === 'ssd' ? 3 : 6).map((i) => (
+                <rect
+                  key={i}
+                  x={7 + i * (type === 'ssd' ? 24 : 13)}
+                  y="12"
+                  width={type === 'ssd' ? 21 : 10}
+                  height="15"
+                  rx="1.5"
+                  fill="#49485b"
+                />
+              ))}
+              <circle cx="87" cy="18" r="2.6" fill="white" />
+            </g>
+          ))}
+        </g>
+      )}
+    </svg>
+  )
+}
+
+function Metrics({ report, details }: { report: Report; details: () => void }) {
+  const { layout, ttft, rate, bound, time, costs, loadMs } = report
+  return (
+    <div className="estimates">
+      <div className="row">
+        <h3>Performance estimate</h3>
+        <button onClick={details}>
+          How it works <CircleHelp />
+        </button>
+      </div>
+      <div className="readouts">
+        <div>
+          Model load<b>{milliseconds(loadMs)}</b>
+        </div>
+        <div>
+          First token<b>{layout.exceeds ? '—' : milliseconds(ttft)}</b>
+        </div>
+        <div>
+          Tokens / sec<b>{layout.exceeds ? '—' : rate.toFixed(1)}</b>
+        </div>
+        <div>
+          Peak / GPU<b>{size(layout.largest.peak)}</b>
+        </div>
+      </div>
+      {layout.exceeds ? (
+        <div className="warning">
+          <TriangleAlert />
+          GPU {layout.largest.id + 1} needs {size(layout.largest.peak - layout.device.memory)} more. Increase
+          GPU count or offload layers.
+        </div>
+      ) : (
+        <>
+          <div className="row limit">
+            <span>Time by component</span>
+            <strong>Limit · {bound}</strong>
+          </div>
+          <div className="costs">
+            {costs.map((cost) => (
+              <div
+                key={cost.name}
+                title={cost.name + ' · ' + milliseconds(cost.ms)}
+                style={{
+                  width: (cost.ms * 100) / time + '%',
+                  background: cost.color,
+                  minWidth: cost.ms ? 2 : 0,
+                }}
+              />
+            ))}
+          </div>
+          <div className="cost-key">
+            {costs.map((cost) => (
+              <span key={cost.name}>
+                <i style={{ background: cost.color }} />
+                {cost.name} {milliseconds(cost.ms)}
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function Method({ report }: { report: Report }) {
+  const { layout, loadMs, diskMs, uploadMs, handoffBytes, crossings, time } = report
+  return (
+    <div className="guide">
+      <h3>Cold load</h3>
+      <p>
+        Resident weights travel from SSD to RAM. GPU weights then cross PCIe. SSD offload streams active CPU
+        weights and missing experts through a reusable RAM buffer. Playback stretches these steps for
+        visibility.
+      </p>
+      <code>
+        {milliseconds(diskMs)} + {milliseconds(uploadMs)} = {milliseconds(loadMs)}
+      </code>
+      <h3>Layer placement</h3>
+      <p>
+        Each GPU takes a consecutive block of layers. GPU 1 holds both the input embedding and output head.
+        The CPU executes any final offloaded layers. One stage runs at a time.
+      </p>
+      <p>
+        Each pass has {crossings} device crossings. Each sends {handoffBytes.toLocaleString('en-US')} bytes
+        per position for this batch, plus an assumed 10 µs of latency. The cache stays beside its layer.
+      </p>
+      <h3>Timing model</h3>
+      <p>
+        The slower of arithmetic and memory reads determines each stage’s time. GPU reads use 70% of{' '}
+        {layout.device.bandwidth} GB/s per device. CPU compute uses 1 TFLOP/s. The GPU load indicators average
+        across the request and all GPUs.
+      </p>
+      <p>
+        First token includes the prompt and reasoning steps on a warm model. Prior context is cached. Output
+        rate divides all visible batch tokens by {milliseconds(time)} including prefill. Sequences share one
+        example route. MTP verification adds a grouped forward pass.
+      </p>
+      <p>
+        These teaching estimates omit queueing, network latency, kernel launches, quantization metadata and
+        draft-head overhead.
+      </p>
+      <div className="sources">
+        <a
+          href="https://docs.nvidia.com/nsight-compute/pdf/ProfilingGuide.pdf#page=58"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Roofline model ↗
+        </a>
+        <a
+          href="https://huggingface.co/docs/accelerate/usage_guides/big_modeling"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Layer placement ↗
+        </a>
+      </div>
+    </div>
+  )
+}
+
+export function Hardware({
+  s,
+  update,
+  run,
+  frame,
+  jump,
+  pause,
+  playing,
+}: ControlsProps & {
+  run: Run
+  frame?: Frame
+  jump: (n: number) => void
+  pause: () => void
+  playing: boolean
+}) {
+  const report = useMemo(() => estimate(s, run), [s, run])
+  const { layout, computeShare, bandwidthShare, bandwidth, cpuCache, residentRAM } = report
+  const { device, shards, weights, host, gpuLayers, exceeds } = layout
+  const [dialog, setDialog] = useState('')
+  const [load, setLoad] = useState(0)
+  useEffect(() => setLoad(0), [run, frame])
+  useEffect(() => {
+    if (playing) setLoad(0)
+  }, [playing])
+  useEffect(() => {
+    if (!load) return
+    const timer = setTimeout(
+      () => setLoad(load > s.cards + 1 ? 0 : load + 1),
+      load === 1 ? 800 + Math.min(2000, report.diskMs / 5) : 1000,
+    )
+    return () => clearTimeout(timer)
+  }, [load, s.cards, report.diskMs])
+  function open(name: string) {
+    pause()
+    setDialog(name)
+  }
+  const active =
+    frame?.handoff?.[1] ??
+    (frame &&
+      (['embed', 'sample', 'propose', 'verify', 'resolve', 'reason', 'write'].includes(frame.stage)
+        ? 'GPU 1'
+        : layerDevice(s, frame.layer)))
+  const complete = load > s.cards + 1
+  const ramUsage =
+    load && !complete
+      ? residentRAM + shards.filter((card) => load <= card.id + 2).reduce((sum, c) => sum + c.weights, 0)
+      : residentRAM + cpuCache
+  const diskActive = load
+    ? load === 1
+    : frame?.stage === 'fetch' ||
+      (s.backing === 'SSD' &&
+        frame?.stage === 'sweep' &&
+        (frame.layer > gpuLayers || !!frame.routes[frame.layer - 1].misses.length))
+  const toCPU = frame?.handoff?.[1] === 'CPU'
+  const toHead = frame?.handoff?.[1] === 'GPU 1'
+  const backToFirst = toHead && frame?.handoff?.[0] !== 'CPU'
+  const busyCPU = active === 'CPU' && !load
+  const transferring = load
+    ? load > 1 && !complete
+    : frame?.stage === 'transfer' ||
+      frame?.handoff?.includes('CPU') ||
+      (frame?.stage === 'sweep' && !!frame.routes[frame.layer - 1].misses.length)
+  const destination = active === 'GPU' ? 'GPU 1' : active
+  const caption = load
+    ? complete
+      ? 'Weights loaded'
+      : load === 1
+        ? 'SSD → RAM'
+        : 'RAM → GPU ' + (load - 1)
+    : frame
+      ? frame.action
+      : 'Ready'
+  return (
+    <div className="hardware">
+      <div className="machine">
+        <div className="machine-controls">
+          <Cards s={s} update={update} />
+          <Slider
+            label="CPU layers"
+            min={0}
+            max={s.layers - s.cards}
+            value={s.cpu}
+            onChange={(cpu) => update({ cpu }, 'stack')}
+          />
+          <button className="tune" onClick={() => open('settings')}>
+            <Settings2 />
+            Configure
+          </button>
+        </div>
+        <div className={load ? 'system loading' : 'system'}>
+          <div className="host-row">
+            <button className={'host' + (diskActive ? ' busy' : '')} onClick={() => open('settings')}>
+              <Board type="ssd" />
+              <span>
+                SSD<small>{size(weights + host)}</small>
+              </span>
+            </button>
+            <div className={'link' + (diskActive ? ' busy' : '')}>
+              <small>{s.disk} GB/s</small>
+              <i />
+            </div>
+            <button
+              className={'host' + ((load && !complete) || diskActive || transferring ? ' busy' : '')}
+              onClick={() => open('settings')}
+            >
+              <Board type="ram" />
+              <span>
+                RAM<small>{size(ramUsage)}</small>
+              </span>
+            </button>
+            <div className={'link' + (busyCPU ? ' busy' : '')}>
+              <small>{s.ram} GB/s</small>
+              <i />
+            </div>
+            <button
+              className={'host' + (busyCPU ? ' busy' : '')}
+              onClick={() => {
+                setLoad(0)
+                if (s.cpu) jump(gpuLayers + 1)
+                else open('settings')
+              }}
+            >
+              <Board type="cpu" />
+              <span>
+                CPU<small>{s.cpu ? 'L' + (gpuLayers + 1) + '–' + s.layers : 'Idle'}</small>
+              </span>
+            </button>
+          </div>
+          <div className={'trunk' + (transferring ? ' busy' : '') + (toCPU && !load ? ' upstream' : '')}>
+            <i />
+            <small>PCIe · {s.link} GB/s</small>
+          </div>
+          <div className={'devices count-' + s.cards + (backToFirst && !load ? ' returning' : '')}>
+            {shards.map((card) => {
+              const busy = load
+                ? load === card.id + 2
+                : frame?.stage !== 'fetch' && destination === 'GPU ' + (card.id + 1)
+              const empty = load > 0 && load < card.id + 2
+              return (
+                <button
+                  key={card.id}
+                  aria-label={'Inspect GPU ' + (card.id + 1)}
+                  onClick={() => {
+                    setLoad(0)
+                    jump(card.first)
+                  }}
+                  className={'gpu-unit' + (busy ? ' busy' : '') + (card.peak > device.memory ? ' full' : '')}
+                >
+                  <div className="card-identity">
+                    <Board type="gpu" />
+                    <div>
+                      GPU {card.id + 1}
+                      <small>
+                        L{card.first}–{card.last}
+                      </small>
+                    </div>
+                  </div>
+                  <div className="card-usage">
+                    <div className="row">
+                      <b>{size(empty ? 0 : card.peak)}</b>
+                      <span>{device.memory} GiB</span>
+                    </div>
+                    <div className="vram" key={empty ? 'empty' : 'loaded'}>
+                      {!empty &&
+                        [
+                          card.weights,
+                          card.cache,
+                          layout.activation / s.cards,
+                          layout.parts[3].value / s.cards,
+                        ].map((n, i) => (
+                          <i
+                            key={i}
+                            style={{
+                              width: (n * 100) / Math.max(device.memory, card.peak) + '%',
+                              background: layout.parts[i].color,
+                            }}
+                          />
+                        ))}
+                    </div>
+                    <div className="layer-range">
+                      {indices(card.count).map((i) => (
+                        <i
+                          className={
+                            frame?.layer === card.first + i && !load && destination === 'GPU ' + (card.id + 1)
+                              ? 'current'
+                              : ''
+                          }
+                          key={i}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  {card.id !== s.cards - 1 && (
+                    <ArrowRight
+                      className={
+                        'peer' + (frame?.handoff?.[0] === 'GPU ' + (card.id + 1) && !load ? ' active' : '')
+                      }
+                    />
+                  )}
+                </button>
+              )
+            })}
+          </div>
+          <div className="machine-status row">
+            <button
+              disabled={!!load || exceeds}
+              onClick={() => {
+                pause()
+                setLoad(1)
+              }}
+            >
+              <Download />
+              {complete ? 'Loaded' : load ? 'Loading…' : 'Load model'}
+            </button>
+            <small>{caption}</small>
+            <small>
+              {device.name} × {s.cards}
+            </small>
+          </div>
+        </div>
+        {!exceeds && (
+          <div className="utilization">
+            {[
+              { name: 'GPU compute', value: computeShare },
+              { name: 'VRAM reads', value: bandwidthShare },
+            ].map((g) => (
+              <div key={g.name}>
+                <div className="row">
+                  <small>{g.name}</small>
+                  <b>{(g.value * 100).toFixed(1)}%</b>
+                </div>
+                <div className="track">
+                  <i style={{ width: g.value * 100 + '%' }} />
+                </div>
+              </div>
+            ))}
+            <small>{(bandwidth / s.cards).toFixed(1)} GB/s per GPU</small>
+          </div>
+        )}
+        <Metrics report={report} details={() => open('method')} />
+      </div>
+      {dialog && (
+        <Dialog
+          title={dialog === 'settings' ? 'Hardware settings' : 'Performance estimates'}
+          close={() => setDialog('')}
+        >
+          {dialog === 'settings' ? (
+            <div className="advanced">
+              <MachineSettings s={s} update={update} />
+            </div>
+          ) : (
+            <Method report={report} />
+          )}
+        </Dialog>
+      )}
+    </div>
+  )
+}

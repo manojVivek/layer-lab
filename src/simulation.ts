@@ -42,6 +42,11 @@ export const devices = [
 export const initial = {
   model: 0,
   gpu: 2,
+  cards: 1,
+  disk: 5,
+  backing: 'RAM',
+  ram: 60,
+  compute: 80,
   bits: 4,
   kvBits: 16,
   context: 8192,
@@ -107,6 +112,12 @@ export function preset(s: Settings, model: number) {
   return { ...s, model, layers, groups, width, experts, active: experts ? 8 : 0, cache: experts, cpu: 0 }
 }
 
+export function layerDevice(s: Settings, layer: number) {
+  const count = s.layers - s.cpu
+  if (layer > count) return 'CPU'
+  return s.cards === 1 ? 'GPU' : 'GPU ' + (1 + Math.floor(((layer - 1) * s.cards) / count))
+}
+
 export function measure(s: Settings) {
   const m = models[s.model]
   const device = devices[s.gpu]
@@ -131,12 +142,27 @@ export function measure(s: Settings) {
   const scratch = s.flash ? 0 : m.heads * chunk * s.context
   const activation =
     (2 * s.batch * (chunk * (s.width * 6 + 2 * m.intermediate * (s.active || 1)) + scratch)) / gib
-  const runtime = 0.75
-  const used = weights + kv + activation + runtime
+  const runtime = 0.75 * s.cards
+  const allocatedActivations = activation * s.cards
+  const used = weights + kv + allocatedActivations + runtime
+  const totalMemory = device.memory * s.cards
+  // Input and output live together on the first device, including tied embeddings.
+  const perLayer = ((fixed + slots * ffn) * s.bits) / 8 / gib
+  const shards = indices(s.cards).map((id) => {
+    const first = Math.ceil((id * gpuLayers) / s.cards) + 1
+    const last = Math.ceil(((id + 1) * gpuLayers) / s.cards)
+    const count = last - first + 1
+    const localWeights = count * perLayer + (id === 0 ? (ends * s.bits) / 8 / gib : 0)
+    const cache = (kv * count) / gpuLayers
+    const peak = localWeights + cache + activation + runtime / s.cards
+    return { id, first, last, count, weights: localWeights, cache, peak }
+  })
+  const largest = shards.reduce((a, b) => (a.peak >= b.peak ? a : b))
+  const exceeds = largest.peak > device.memory
   const parts = [
     { id: 'memory', name: 'Model weights', value: weights, color: '#a597f5' },
     { id: 'cache', name: 'KV cache', value: kv, color: '#64cdb0' },
-    { id: 'activation', name: 'Activations', value: activation, color: '#ff995e' },
+    { id: 'activation', name: 'Activations', value: allocatedActivations, color: '#ff995e' },
     { id: 'runtime', name: 'Runtime overhead', value: runtime, color: '#9ebbe4' },
   ] as const
   const readMs = ((gpuLayers * activeLayer + embed) * s.bits) / 8 / (device.bandwidth * 1e6)
@@ -144,6 +170,12 @@ export function measure(s: Settings) {
     m,
     device,
     gpuLayers,
+    totalMemory,
+    shards,
+    largest,
+    exceeds,
+    activeLayer,
+    embed,
     total,
     active,
     weights,
@@ -151,7 +183,7 @@ export function measure(s: Settings) {
     capacity,
     kvPerToken,
     kv,
-    activation,
+    activation: allocatedActivations,
     used,
     parts,
     readMs,
@@ -221,7 +253,8 @@ export function route(s: Settings, frame: Frame | undefined, layer: number) {
   const pending =
     !!frame &&
     (layer > frame.layer ||
-      (layer === frame.layer && ['read', 'route', 'transfer', 'embed', 'prefill'].includes(frame.stage)))
+      (layer === frame.layer &&
+        ['read', 'route', 'fetch', 'transfer', 'embed', 'prefill'].includes(frame.stage)))
   return { ...result, pending, resident: pending ? result.before : result.resident }
 }
 
@@ -230,8 +263,10 @@ export type Stage =
   | 'prefill'
   | 'read'
   | 'route'
+  | 'fetch'
   | 'transfer'
   | 'compute'
+  | 'handoff'
   | 'sweep'
   | 'reason'
   | 'sample'
@@ -250,6 +285,7 @@ export interface Frame {
   previousWritten: number
   layer: number
   pass: number
+  handoff?: [string, string]
   input: string
   routes: Routing[]
   copied: number
@@ -264,7 +300,7 @@ function expertWeights(s: Settings) {
 }
 export function transfer(s: Settings, experts: number) {
   const bytes = ((expertWeights(s) * s.bits) / 8) * experts
-  return { volume: bytes ? size(bytes / gib) : '0 MiB', ms: bytes / (s.link * 1e6) }
+  return { bytes, volume: bytes ? size(bytes / gib) : '0 MiB', ms: bytes / (s.link * 1e6) }
 }
 
 export function trace(s: Settings, lesson: number) {
@@ -319,18 +355,27 @@ export function trace(s: Settings, lesson: number) {
     if (s.experts) {
       add('route', 'experts', 'Route to experts', 950)
       const count = routes[0].misses.length
+      if (count && s.backing === 'SSD') add('fetch', 'bus', 'SSD → RAM', 950)
       if (count) add('transfer', 'bus', 'Fetch weights', 1100 + Math.min(900, transfer(s, count).ms * 500))
       copied += count
     }
     add('compute', 'experts', s.experts ? 'Run experts' : 'Feed-forward pass', 650)
     for (layer = 2; layer <= s.layers; layer++) {
+      const from = layerDevice(s, layer - 1)
+      const to = layerDevice(s, layer)
+      if (from !== to) add('handoff', 'stack', from + ' → ' + to, 700, { handoff: [from, to] })
       const count = routes[layer - 1].misses.length
       copied += count
       const onCPU = layer > s.layers - s.cpu
-      const duration = onCPU ? 100 : 42 + Math.min(100, transfer(s, count).ms * 24)
-      add('sweep', 'stack', (onCPU ? 'CPU' : 'GPU') + ' layer ' + layer, duration)
+      const duration =
+        (onCPU ? 100 : 42 + Math.min(100, transfer(s, count).ms * 24)) +
+        (s.backing === 'SSD' && (onCPU || count) ? 55 : 0)
+      add('sweep', 'stack', layerDevice(s, layer) + ' layer ' + layer, duration)
     }
     layer = s.layers
+    const last = layerDevice(s, layer)
+    const first = layerDevice(s, 1)
+    if (last !== first) add('handoff', 'stack', last + ' → ' + first, 700, { handoff: [last, first] })
     if (token < reasoning) {
       token++
       written++

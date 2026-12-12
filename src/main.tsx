@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import {
   BookOpen,
   Columns2,
+  Cpu,
   Workflow,
   Play,
   Pause,
@@ -25,11 +26,12 @@ import {
   Check,
   MousePointer2,
 } from 'lucide-react'
+import { Hardware } from './Hardware'
+import { estimate, milliseconds } from './performance'
 import { Flow } from './Flow'
 import { Drafts } from './TokenCharts'
 import {
   initial,
-  measure,
   trace,
   lessons,
   type Part,
@@ -76,6 +78,15 @@ function Guide({ close }: { close: () => void }) {
           six-token sliding window and watch the oldest entries leave the cache. Switch on multi-token
           prediction to see draft tokens accepted and corrected. Compare keeps the current setup as your
           reference.
+        </p>
+        <h3>
+          <Cpu />
+          Explore hardware
+        </h3>
+        <p>
+          Open Hardware, choose one, two or four GPUs, then load the weights from SSD. Run inference to follow
+          each device. Select a GPU to jump to its first layer. Configure changes the bandwidth and compute
+          assumptions.
         </p>
         <h3>How the simulation works</h3>
         <p>
@@ -156,15 +167,16 @@ function Comparison({
           </div>
           <div className="twins">
             {[s, variant].map((value, i) => {
-              const calc = measure(value)
               const run = runs[i]
+              const report = estimate(value, run)
+              const calc = report.layout
               const frame = run.frames[Math.min(step, run.frames.length) - 1]
               const props = { s: value, part, select: setPart, frame, layer: frame?.layer ?? 1 }
               return (
                 <div key={i}>
                   <h3>{i ? 'Variant' : 'Reference'}</h3>
                   <small>
-                    {calc.m.name} · {value.bits} bit
+                    {calc.m.name} · {value.bits} bit · {value.cards} × {calc.device.name}
                   </small>
                   {memory ? <MemoryMap {...props} /> : <ModelMap {...props} />}
                   <b>
@@ -173,6 +185,16 @@ function Comparison({
                   <p>
                     {frame?.action ?? 'Ready'} · {transfer(value, frame?.copied ?? 0).ms.toFixed(2)} ms PCIe
                     est.
+                  </p>
+                  <p>
+                    {calc.exceeds
+                      ? 'Over VRAM capacity'
+                      : milliseconds(report.ttft) +
+                        ' first token · ' +
+                        report.rate.toFixed(1) +
+                        ' tok/s · ' +
+                        size(calc.largest.peak) +
+                        ' peak'}
                   </p>
                   <div className="compare-text">{run.words.slice(0, frame?.offset ?? 0).join(' ')}</div>
                 </div>
@@ -215,7 +237,7 @@ function Comparison({
   )
 }
 
-type View = 'model' | 'memory' | 'flow'
+type View = 'model' | 'memory' | 'flow' | 'hardware'
 function Canvas({
   map,
   view,
@@ -223,6 +245,9 @@ function Canvas({
   lesson,
   run,
   jump,
+  update,
+  pause,
+  playing,
   expanded,
   setExpanded,
 }: {
@@ -232,6 +257,9 @@ function Canvas({
   lesson: number
   run: Run
   jump: (layer: number) => void
+  update: Update
+  pause: () => void
+  playing: boolean
   expanded: boolean
   setExpanded: (b: boolean) => void
 }) {
@@ -258,6 +286,10 @@ function Canvas({
             <MemoryStick />
             Memory
           </button>
+          <button aria-pressed={view === 'hardware'} onClick={() => setView('hardware')}>
+            <Cpu />
+            Hardware
+          </button>
         </div>
         <button
           className="square"
@@ -267,7 +299,17 @@ function Canvas({
           {expanded ? <Minimize /> : <Maximize />}
         </button>
       </div>
-      {view === 'flow' ? (
+      {view === 'hardware' ? (
+        <Hardware
+          s={map.s}
+          update={update}
+          run={run}
+          frame={map.frame}
+          jump={jump}
+          pause={pause}
+          playing={playing}
+        />
+      ) : view === 'flow' ? (
         <Flow map={map} lesson={lesson} run={run} jump={jump} />
       ) : view === 'memory' ? (
         <MemoryMap {...map} />
@@ -380,7 +422,7 @@ function App() {
   }
   function toggle() {
     setManualPart(undefined)
-    if (!playing && (step === 0 || complete)) setView('flow')
+    if (!playing && (step === 0 || complete) && view !== 'hardware') setView('flow')
     if (!playing && (step === 0 || complete)) setStep(1)
     setPlaying(!playing)
   }
@@ -391,6 +433,7 @@ function App() {
     seek(0)
     setPart(id)
     setLayer(change.model !== undefined ? 1 : Math.min(layer, next.layers))
+    if (view === 'hardware') return
     if (id === 'memory' || id === 'activation' || id === 'runtime') setView('memory')
     else if (view !== 'flow') setView('model')
   }
@@ -489,6 +532,9 @@ function App() {
           lesson={lesson}
           run={run}
           jump={jump}
+          update={update}
+          playing={playing}
+          pause={() => setPlaying(false)}
           expanded={expanded}
           setExpanded={setExpanded}
         />

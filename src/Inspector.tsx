@@ -27,18 +27,17 @@ import { Probabilities, Drafts } from './TokenCharts'
 import type { MapProps } from './Map'
 
 export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, 'select'>) {
-  const { device, used, parts, host } = measure(s)
-  const over = used > device.memory
+  const { device, used, parts, host, totalMemory, largest, exceeds: over } = measure(s)
   return (
     <section className="gpu">
       <h2>
-        <CircuitBoard /> GPU memory
+        <CircuitBoard /> GPU memory {s.cards > 1 ? `× ${s.cards}` : ''}
       </h2>
       <div className="select-wrap">
         <select value={s.gpu} aria-label="GPU" onChange={(e) => update({ gpu: +e.target.value }, 'memory')}>
           {devices.map((d, i) => (
             <option key={d.name} value={i}>
-              NVIDIA {d.name} · {d.memory} GB
+              NVIDIA {d.name} · {d.memory} GiB
             </option>
           ))}
         </select>
@@ -46,9 +45,9 @@ export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, '
       </div>
       <div className={'row usage' + (over ? ' over' : '')}>
         <div>
-          <strong>{used.toFixed(2)}</strong> / {device.memory} GiB
+          <strong>{used.toFixed(2)}</strong> / {totalMemory} GiB
         </div>
-        <b>{Math.round((used * 100) / device.memory)}%</b>
+        <b>{Math.round((used * 100) / totalMemory)}%</b>
       </div>
       <div className="meter">
         {parts.map((p) => (
@@ -56,7 +55,7 @@ export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, '
             key={p.id}
             title={p.name + ' · ' + size(p.value)}
             onClick={() => select(p.id)}
-            style={{ background: p.color, width: (p.value / Math.max(used, device.memory)) * 100 + '%' }}
+            style={{ background: p.color, width: (p.value / Math.max(used, totalMemory)) * 100 + '%' }}
           />
         ))}
       </div>
@@ -69,11 +68,15 @@ export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, '
           </button>
         ))}
       </div>
-      {host > 0.0001 && <small>{size(host)} of weights in system RAM</small>}
+      {host > 0.0001 && (
+        <small>
+          {size(host)} offloaded to {s.backing}
+        </small>
+      )}
       {over && (
         <div className="warning">
-          <TriangleAlert size={17} /> {size(used - device.memory)} over capacity. Try offloading or a larger
-          GPU.
+          <TriangleAlert size={17} /> GPU {largest.id + 1} needs {size(largest.peak - device.memory)} more.
+          Try offloading or a larger GPU.
         </div>
       )}
     </section>
@@ -109,7 +112,7 @@ export function Inspector({
     experts: moe
       ? [
           pending && misses.length
-            ? 'Blue experts need a transfer from RAM. Loading ' +
+            ? 'Blue experts need a transfer through RAM. Loading ' +
               cost.volume +
               ' at ' +
               s.link +
@@ -179,14 +182,14 @@ export function Inspector({
     ],
     bus: [
       layer > gpuLayers
-        ? 'This layer runs on the CPU and reads its weights directly from system RAM.'
+        ? 'This layer runs on the CPU and reads its weights from ' + s.backing + '.'
         : !moe
           ? 'Dense layers use a fixed set of weights. This example counts only expert transfers.'
           : !misses.length
             ? 'Every selected expert is already on the GPU. This layer can compute immediately.'
             : 'The GPU needs ' +
               misses.length +
-              ' expert networks from RAM. Each incoming network replaces the least recently used idle expert.',
+              ' expert networks through RAM. Each incoming network replaces the least recently used idle expert.',
       cost.volume,
       cost.ms.toFixed(2) + ' ms est.',
     ],
@@ -205,9 +208,9 @@ export function Inspector({
       size(activation),
     ],
     runtime: [
-      'The runtime also needs memory for its execution context, kernels and working buffers. This demonstration reserves a fixed allowance.',
+      'The runtime also needs memory for its execution context, kernels and working buffers. This demonstration reserves 0.75 GiB per GPU.',
       'Fixed budget',
-      '0.75 GiB',
+      size(0.75 * s.cards),
     ],
   }
   const [text, left, right] = info[part]
@@ -232,7 +235,7 @@ export function Inspector({
                   data-highlight={hoverExpert === id}
                   onPointerEnter={() => onHoverExpert?.(id)}
                   onPointerLeave={() => onHoverExpert?.(undefined)}
-                  title={`Expert ${id + 1} · ${selected.includes(id) ? 'Active' : 'Idle'} · ${cpuLayer || !resident.includes(id) ? 'System RAM' : 'GPU'}`}
+                  title={`Expert ${id + 1} · ${selected.includes(id) ? 'Active' : 'Idle'} · ${cpuLayer || !resident.includes(id) ? s.backing : 'GPU'}`}
                   className={
                     pending && misses.includes(id)
                       ? 'needs-copy'
@@ -380,7 +383,7 @@ export function Inspector({
         {expert && hoverExpert !== undefined && (
           <small>
             #{hoverExpert + 1} · {selected.includes(hoverExpert) ? 'active' : 'idle'} ·{' '}
-            {cpuLayer || !resident.includes(hoverExpert) ? 'RAM' : 'GPU'}
+            {cpuLayer || !resident.includes(hoverExpert) ? s.backing : 'GPU'}
           </small>
         )}
       </h3>
@@ -422,12 +425,12 @@ export function Inspector({
               <>
                 <p>
                   {m.name} routes tokens independently at each layer. Orange squares mark selected experts.
-                  Blue squares are waiting for a transfer. Outlined idle squares live in system RAM.
+                  Blue squares are waiting for a transfer. Outlined idle squares live in {s.backing}.
                 </p>
                 <p>
                   Layer {layer} runs on the {cpuLayer ? 'CPU' : 'GPU'}.{' '}
                   {cpuLayer
-                    ? 'Its weights stay in system RAM.'
+                    ? 'Its weights come from ' + s.backing + '.'
                     : misses.length +
                       ' of the chosen experts needed a transfer in this example. The cache replaces the least recently used experts first.'}
                 </p>
@@ -460,7 +463,7 @@ export function Inspector({
                 <code>
                   {billions(total)} total × {s.bits} bits ÷ 8 ≈ {size(weights + host)}
                   <br />
-                  {size(weights)} GPU · {size(host)} system RAM
+                  {size(weights)} GPU · {size(host)} {s.backing}
                 </code>
                 <p>
                   At peak bandwidth, reading active GPU weights once would take about {readMs.toFixed(2)} ms.
