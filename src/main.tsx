@@ -1,0 +1,606 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  BookOpen,
+  Columns2,
+  Workflow,
+  Play,
+  Pause,
+  StepBack,
+  StepForward,
+  RotateCcw,
+  ChevronDown,
+  Minus,
+  Plus,
+  Maximize,
+  Minimize,
+  Scan,
+  Box,
+  MemoryStick,
+  Pencil,
+  ArrowRight,
+  SlidersHorizontal,
+  ScanSearch,
+  X,
+  Check,
+  MousePointer2,
+} from 'lucide-react'
+import { Flow } from './Flow'
+import { Drafts } from './TokenCharts'
+import {
+  initial,
+  measure,
+  trace,
+  lessons,
+  type Part,
+  type Settings,
+  type Run,
+  size,
+  billions,
+  transfer,
+} from './simulation'
+import { Dialog, Parameters, type Update } from './Controls'
+import { Inspector, GpuStats } from './Inspector'
+import { MemoryMap, ModelMap, type MapProps } from './Map'
+import '@fontsource-variable/inter'
+import '@fontsource/ibm-plex-mono/latin-500.css'
+import './style.css'
+
+function Guide({ close }: { close: () => void }) {
+  return (
+    <Dialog title="Quick guide" close={close}>
+      <div className="guide">
+        <p>
+          Follow a token from the blue embedding plate through attention and the orange experts to the output
+          head. Each plate represents a logical operation. Use Memory to see storage proportions.
+        </p>
+        <h3>
+          <MousePointer2 /> Select a component
+        </h3>
+        <p>
+          Click any layer or memory category. The inspector shows how it works. Use the layer arrows to
+          inspect different routing choices.
+        </p>
+        <h3>
+          <Play /> Run an example
+        </h3>
+        <p>
+          Choose a sample prompt and run inference. Flow slows down layer 1, then visits every layer. Click a
+          tick to pause there. Switch to Model or Memory at any point to follow the same pass.
+        </p>
+        <h3>
+          <SlidersHorizontal /> Try an experiment
+        </h3>
+        <p>
+          Reduce the expert cache to 16 to see RAM transfers. In Advanced settings under Runtime, try a
+          six-token sliding window and watch the oldest entries leave the cache. Switch on multi-token
+          prediction to see draft tokens accepted and corrected. Compare keeps the current setup as your
+          reference.
+        </p>
+        <h3>How the simulation works</h3>
+        <p>
+          Architecture presets use Qwen3 specifications. The simulator estimates packed weights, reserved KV
+          capacity, temporary activations and runtime overhead in GiB. Actual engines also use quantization
+          metadata, padding and other buffers.
+        </p>
+        <p>
+          The PCIe estimate divides packed expert bytes by the selected effective bandwidth. It tracks one
+          representative sequence and one routing pass per prediction cycle. Prefill and draft verification
+          are grouped. Transfer time excludes CPU computation and activation traffic.
+        </p>
+        <p>
+          Routing, example tokens and scores are illustrative. Prompt words stand in for tokenizer pieces.
+          Playback speed is for learning. The reasoning budget and MTP verification are teaching extensions.
+          MTP shares the output projection here. Playback also works for over-capacity configurations.
+        </p>
+        <div className="sources">
+          <a href="https://huggingface.co/Qwen/Qwen3-30B-A3B" target="_blank" rel="noreferrer">
+            MoE preset ↗
+          </a>
+          <a href="https://huggingface.co/Qwen/Qwen3-8B" target="_blank" rel="noreferrer">
+            8B ↗
+          </a>
+          <a href="https://huggingface.co/Qwen/Qwen3-1.7B" target="_blank" rel="noreferrer">
+            1.7B ↗
+          </a>
+          <a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noreferrer">
+            MTP ↗
+          </a>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+function Comparison({
+  s,
+  close,
+  apply,
+  lesson,
+}: {
+  s: Settings
+  close: () => void
+  apply: (s: Settings) => void
+  lesson: number
+}) {
+  const [variant, setVariant] = useState(s)
+  const [part, setPart] = useState<Part>('experts')
+  const [step, setStep] = useState(0)
+  const [memory, setMemory] = useState(false)
+  const runs = useMemo(() => [trace(s, lesson), trace(variant, lesson)], [s, variant, lesson])
+  const max = Math.max(...runs.map((run) => run.frames.length))
+  return (
+    <Dialog title="Compare configurations" close={close} wide>
+      <div className="compare">
+        <div className="variant-settings">
+          <h3>Adjust variant</h3>
+          <Parameters
+            lesson={lesson}
+            compact
+            s={variant}
+            update={(change, id) => {
+              setVariant({ ...variant, ...change })
+              setStep(0)
+              setPart(id)
+            }}
+          />
+        </div>
+        <div className="compare-body">
+          <div className="tabs">
+            <button aria-pressed={!memory} onClick={() => setMemory(false)}>
+              Model
+            </button>
+            <button aria-pressed={memory} onClick={() => setMemory(true)}>
+              Memory
+            </button>
+          </div>
+          <div className="twins">
+            {[s, variant].map((value, i) => {
+              const calc = measure(value)
+              const run = runs[i]
+              const frame = run.frames[Math.min(step, run.frames.length) - 1]
+              const props = { s: value, part, select: setPart, frame, layer: frame?.layer ?? 1 }
+              return (
+                <div key={i}>
+                  <h3>{i ? 'Variant' : 'Reference'}</h3>
+                  <small>
+                    {calc.m.name} · {value.bits} bit
+                  </small>
+                  {memory ? <MemoryMap {...props} /> : <ModelMap {...props} />}
+                  <b>
+                    {size(calc.used)} · {billions(calc.active)} active
+                  </b>
+                  <p>
+                    {frame?.action ?? 'Ready'} · {transfer(value, frame?.copied ?? 0).ms.toFixed(2)} ms PCIe
+                    est.
+                  </p>
+                  <div className="compare-text">{run.words.slice(0, frame?.offset ?? 0).join(' ')}</div>
+                </div>
+              )
+            })}
+          </div>
+          <div className="row compare-actions">
+            <button
+              className="icon"
+              aria-label="Previous comparison step"
+              disabled={!step}
+              onClick={() => setStep(step - 1)}
+            >
+              <StepBack />
+            </button>
+            <input
+              type="range"
+              min="0"
+              max={max}
+              value={step}
+              aria-label="Comparison step"
+              style={{ backgroundSize: (step / max) * 100 + '% 4px, 100% 4px' }}
+              onChange={(e) => setStep(+e.target.value)}
+            />
+            <button
+              className="icon"
+              aria-label="Next comparison step"
+              disabled={step === max}
+              onClick={() => setStep(step + 1)}
+            >
+              <StepForward />
+            </button>
+            <button className="primary" onClick={() => apply(variant)}>
+              Use variant
+            </button>
+          </div>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+type View = 'model' | 'memory' | 'flow'
+function Canvas({
+  map,
+  view,
+  setView,
+  lesson,
+  run,
+  jump,
+  expanded,
+  setExpanded,
+}: {
+  map: MapProps
+  view: View
+  setView: (v: View) => void
+  lesson: number
+  run: Run
+  jump: (layer: number) => void
+  expanded: boolean
+  setExpanded: (b: boolean) => void
+}) {
+  const [zoom, setZoom] = useState(100)
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null)
+  function scale(z: number) {
+    setZoom(z)
+    if (z <= 100) setPan({ x: 0, y: 0 })
+  }
+  return (
+    <main className="canvas">
+      <div className="toolbar row">
+        <div className="view-select">
+          <button aria-pressed={view === 'model'} onClick={() => setView('model')}>
+            <Box />
+            Model
+          </button>
+          <button aria-pressed={view === 'flow'} onClick={() => setView('flow')}>
+            <Workflow />
+            Flow
+          </button>
+          <button aria-pressed={view === 'memory'} onClick={() => setView('memory')}>
+            <MemoryStick />
+            Memory
+          </button>
+        </div>
+        <button
+          className="square"
+          title={expanded ? 'Exit fullscreen' : 'Expand model'}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? <Minimize /> : <Maximize />}
+        </button>
+      </div>
+      {view === 'flow' ? (
+        <Flow map={map} lesson={lesson} run={run} jump={jump} />
+      ) : view === 'memory' ? (
+        <MemoryMap {...map} />
+      ) : (
+        <>
+          <div
+            className={'viewport' + (zoom > 100 ? ' draggable' : '')}
+            onPointerDown={(e) => {
+              drag.current = null
+              if (zoom > 100) drag.current = { x: e.clientX - pan.x, y: e.clientY - pan.y, moved: false }
+            }}
+            onPointerMove={(e) => {
+              const start = drag.current
+              if (!start || !e.buttons) return
+              const x = e.clientX - start.x,
+                y = e.clientY - start.y
+              if (!start.moved && Math.hypot(x - pan.x, y - pan.y) < 4) return
+              start.moved = true
+              e.currentTarget.setPointerCapture(e.pointerId)
+              const bound = (n: number, v: number) => Math.max(-v, Math.min(n, v))
+              setPan({
+                x: bound(x, (e.currentTarget.clientWidth * (zoom - 90)) / 200),
+                y: bound(y, (e.currentTarget.clientHeight * (zoom - 90)) / 200),
+              })
+            }}
+            onClickCapture={(e) => {
+              if (drag.current?.moved) e.stopPropagation()
+              drag.current = null
+            }}
+          >
+            <div
+              className="scene"
+              style={{ transform: `translate(${pan.x}px,${pan.y}px) scale(${zoom / 100})` }}
+            >
+              <ModelMap {...map} />
+            </div>
+          </div>
+          {map.frame?.drafts && (
+            <div className="draft-overlay" aria-live="polite">
+              <span>{map.frame.action}</span>
+              <Drafts frame={map.frame} slots={map.s.draft} />
+            </div>
+          )}
+          <div className="zoom">
+            <button aria-label="Zoom out" disabled={zoom <= 60} onClick={() => scale(zoom - 20)}>
+              <Minus />
+            </button>
+            <span>{zoom}%</span>
+            <button aria-label="Zoom in" disabled={zoom >= 240} onClick={() => scale(zoom + 20)}>
+              <Plus />
+            </button>
+            <button aria-label="Fit model" onClick={() => scale(100)}>
+              <Scan />
+            </button>
+          </div>
+        </>
+      )}
+    </main>
+  )
+}
+
+function App() {
+  const [s, setSettings] = useState(initial)
+  const [part, setPart] = useState<Part>('experts')
+  const [manualPart, setManualPart] = useState<Part>()
+  const [view, setView] = useState<View>('model')
+  const [expanded, setExpanded] = useState(false)
+  const [layer, setLayer] = useState(1)
+  const [hoverExpert, onHoverExpert] = useState<number>()
+  const [lesson, setLesson] = useState(0)
+  const [step, setStep] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [speed, setSpeed] = useState(1)
+  const [panel, setPanel] = useState('')
+  const [mobile, setMobile] = useState('')
+  useEffect(() => {
+    const query = window.matchMedia('(max-width:960px)')
+    const resetMobile = () => setMobile('')
+    query.addEventListener('change', resetMobile)
+    return () => query.removeEventListener('change', resetMobile)
+  }, [])
+  const run = useMemo(() => trace(s, lesson), [s, lesson])
+  const max = run.frames.length
+  const frame = run.frames[step - 1]
+  const complete = step === max
+  useEffect(() => {
+    if (!playing) return
+    if (complete) {
+      setPlaying(false)
+      return
+    }
+    const timer = setTimeout(() => setStep((n) => n + 1), (frame?.duration ?? 800) / speed)
+    return () => clearTimeout(timer)
+  }, [frame, playing, speed, complete])
+  useEffect(() => {
+    function escape(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+        setExpanded(false)
+        setMobile('')
+      }
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [])
+  const inspected = manualPart ?? frame?.part ?? part
+  function seek(position: number) {
+    setManualPart(undefined)
+    setPlaying(false)
+    setStep(position)
+  }
+  function toggle() {
+    setManualPart(undefined)
+    if (!playing && (step === 0 || complete)) setView('flow')
+    if (!playing && (step === 0 || complete)) setStep(1)
+    setPlaying(!playing)
+  }
+  const update: Update = (change, id) => {
+    const next = { ...s, ...change }
+    onHoverExpert(undefined)
+    setSettings(next)
+    seek(0)
+    setPart(id)
+    setLayer(change.model !== undefined ? 1 : Math.min(layer, next.layers))
+    if (id === 'memory' || id === 'activation' || id === 'runtime') setView('memory')
+    else if (view !== 'flow') setView('model')
+  }
+  function reset() {
+    update(initial, 'experts')
+    setLayer(1)
+    setLesson(0)
+    setSpeed(1)
+    setView('model')
+  }
+  function select(id: Part) {
+    setPlaying(false)
+    if (frame) setManualPart(id)
+    else setPart(id)
+  }
+  function showPanel(name: string) {
+    setPlaying(false)
+    setPanel(name)
+  }
+  const map = {
+    s,
+    frame,
+    layer: frame?.layer ?? layer,
+    hoverExpert,
+    onHoverExpert,
+    part: inspected,
+    select: (id: Part) => {
+      select(id)
+      if (expanded) setExpanded(false)
+      if (innerWidth <= 960) setMobile('inspect')
+    },
+  }
+  function jump(n: number) {
+    const index = run.frames.findIndex(
+      (f) =>
+        f.pass === (frame?.pass ?? 0) &&
+        f.layer === n &&
+        (n === 1 ? f.stage === (s.experts ? 'route' : 'compute') : f.stage === 'sweep'),
+    )
+    if (index >= 0) seek(index + 1)
+  }
+  function changeLayer(n: number) {
+    if (!frame) {
+      setLayer(n)
+      return
+    }
+    jump(n)
+    setManualPart(inspected)
+  }
+  const playIcon = playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />
+  return (
+    <div className={'app' + (expanded ? ' expanded' : '')} data-playing={playing}>
+      <header>
+        <div className="brand">
+          <img src="/mark.svg" alt="" />
+          LayerLab
+        </div>
+        <span className="subtitle">LLM Simulator</span>
+        <nav>
+          <button className="guide-link" onClick={() => showPanel('guide')} aria-label="Guide">
+            <BookOpen />
+            <span>Guide</span>
+          </button>
+          <button className="compare-link" onClick={() => showPanel('compare')} aria-label="Compare">
+            <Columns2 />
+            <span>Compare</span>
+          </button>
+          <button className="primary" onClick={toggle}>
+            {playIcon}
+            {playing ? 'Pause' : complete ? 'Replay' : 'Run inference'}
+          </button>
+        </nav>
+      </header>
+      <div className="mobile-bar">
+        <button onClick={() => setMobile('parameters')}>
+          <SlidersHorizontal />
+          Parameters
+        </button>
+        <button onClick={() => setMobile('inspect')}>
+          <ScanSearch />
+          Inspector
+        </button>
+      </div>
+      <div className="workspace">
+        {mobile && <button aria-label="Close panel" className="scrim" onClick={() => setMobile('')} />}
+        <aside className={'left ' + (mobile === 'parameters' ? 'open' : '')}>
+          <button className="mobile-close icon" aria-label="Close parameters" onClick={() => setMobile('')}>
+            <X />
+          </button>
+          <Parameters lesson={lesson} s={s} update={update} reset={reset} />
+        </aside>
+        <Canvas
+          map={map}
+          view={view}
+          setView={setView}
+          lesson={lesson}
+          run={run}
+          jump={jump}
+          expanded={expanded}
+          setExpanded={setExpanded}
+        />
+        <aside className={'right ' + (mobile === 'inspect' ? 'open' : '')}>
+          <button className="mobile-close icon" aria-label="Close inspector" onClick={() => setMobile('')}>
+            <X />
+          </button>
+          <GpuStats s={s} update={update} select={select} />
+          <Inspector {...map} lesson={lesson} setLayer={changeLayer} pause={() => setPlaying(false)} />
+        </aside>
+      </div>
+      <footer>
+        <input
+          className="timeline"
+          aria-label="Inference timeline"
+          type="range"
+          min={0}
+          max={max}
+          value={step}
+          style={{ backgroundSize: (step / max) * 100 + '% 4px, 100% 4px' }}
+          onChange={(e) => seek(+e.target.value)}
+        />
+        <div className="transport">
+          <button aria-label="Restart" disabled={!step} onClick={() => seek(0)}>
+            <RotateCcw />
+          </button>
+          <button aria-label="Step back" disabled={!step} onClick={() => seek(step - 1)}>
+            <StepBack fill="currentColor" />
+          </button>
+          <button className="play" aria-label={playing ? 'Pause playback' : 'Play'} onClick={toggle}>
+            {playIcon}
+          </button>
+          <button aria-label="Step forward" disabled={complete} onClick={() => seek(step + 1)}>
+            <StepForward fill="currentColor" />
+          </button>
+          <div className="speed">
+            <select aria-label="Speed" value={speed} onChange={(e) => setSpeed(+e.target.value)}>
+              {[0.5, 1, 2, 4].map((v) => (
+                <option key={v} value={v}>
+                  {v}×
+                </option>
+              ))}
+            </select>
+            <ChevronDown />
+          </div>
+        </div>
+        <div className="tokens">
+          <button className="prompt" onClick={() => showPanel('prompt')}>
+            Prompt
+            <Pencil />
+          </button>
+          <div
+            className="stream"
+            ref={(el) => {
+              if (el) el.scrollLeft = frame?.offset ? el.scrollWidth : 0
+            }}
+          >
+            {run.prompt.map((t, i) => (
+              <span key={i}>{t}</span>
+            ))}
+            <ArrowRight />
+            {run.words.slice(0, frame?.offset ?? 0).map((t, i) => (
+              <span className="generated" key={i}>
+                {t}
+              </span>
+            ))}
+            {!frame?.offset && <span className="empty-token">···</span>}
+          </div>
+        </div>
+        <div className="status" aria-live="polite">
+          <b>{complete ? 'Complete' : (frame?.action ?? 'Ready')}</b>
+          <span>
+            Step {step} / {max}
+          </span>
+        </div>
+      </footer>
+      {panel === 'guide' && <Guide close={() => setPanel('')} />}
+      {panel === 'compare' && (
+        <Comparison
+          s={s}
+          lesson={lesson}
+          close={() => setPanel('')}
+          apply={(settings) => {
+            update(settings, 'experts')
+            setView('model')
+            setPanel('')
+          }}
+        />
+      )}
+      {panel === 'prompt' && (
+        <Dialog title="Choose a sample prompt" close={() => setPanel('')}>
+          <div className="lessons">
+            {lessons.map((l, i) => (
+              <button
+                key={i}
+                aria-pressed={lesson === i}
+                onClick={() => {
+                  setLesson(i)
+                  seek(0)
+                  setPanel('')
+                  setPart('embedding')
+                }}
+              >
+                {l.prompt}
+                {i === lesson && <Check />}
+              </button>
+            ))}
+          </div>
+        </Dialog>
+      )}
+    </div>
+  )
+}
+
+createRoot(document.getElementById('root')!).render(<App />)
