@@ -423,6 +423,11 @@ export function Inspector({
       </h3>
       {visual()}
       <p>{level === 0 ? simple[part] : text}</p>
+      {part === 'attention' && location.hash !== '#attention' && (
+        <a className="attention-demo-link" href="#attention">
+          Try the “bank” example →
+        </a>
+      )}
       {level > 0 && (
         <div className="insight row">
           <b>{left}</b>

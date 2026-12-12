@@ -10,6 +10,9 @@ test('sample prompts match Qwen3 IDs and decode with whitespace intact', () => {
     [32, 29728, 3922, 46210, 553],
     [11613, 5519, 1378, 16819],
     [32, 7015, 38753, 3880],
+    [1654, 5823, 279, 14796, 6073],
+    [1654, 5823, 279, 18986, 6073],
+    [1654, 5823, 279, 2310, 6073],
   ]
   lessons.forEach(({ prompt }, i) => {
     const run = trace(initial, i)
@@ -93,4 +96,36 @@ test('sampling bars and fixed draws agree with the emitted token after filtering
         assert.equal(scores.find((p) => (sum += p.probability) >= sampleDraw(i)).word, word)
       })
     }
+})
+
+test('the same bank token acquires different features from one earlier token', () => {
+  const s = { ...initial, limit: 1 }
+  const heads = ['river', 'savings', 'old'].map((clue) => {
+    const lesson = lessons.findIndex((l) => l.prompt === 'We passed the ' + clue + ' bank')
+    const run = trace(s, lesson)
+    const [open] = journeyData(s, run)
+    const [masked] = journeyData(s, run, true)
+    const a = open.layers[0],
+      b = masked.layers[0]
+    assert.deepEqual(a.input, embedding('bank'))
+    assert.deepEqual(a.keys, b.keys)
+    assert.deepEqual(a.values, b.values)
+    assert.equal(b.weights[3], 0)
+    close(
+      b.weights.reduce((x, y) => x + y),
+      1,
+    )
+    assert.deepEqual(b.residual, b.input)
+    if (clue !== 'old') {
+      assert.ok(a.weights[3] > 0.85)
+      assert.notDeepEqual(open.layers[1].input, masked.layers[1].input)
+    }
+    return a
+  })
+  const [river, savings, old] = heads
+  assert.deepEqual(river.weights, savings.weights)
+  assert.deepEqual(river.q, savings.q)
+  assert.ok(river.mixed[0] > 0 && river.mixed[1] === 0)
+  assert.ok(savings.mixed[1] > 0 && savings.mixed[0] === 0)
+  assert.deepEqual(old.input, old.residual)
 })

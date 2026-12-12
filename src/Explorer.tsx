@@ -346,6 +346,9 @@ function AttentionLab({ s, update, topic }: Props) {
         {+(100 * (1 - ratio)).toFixed(1)}% less cache with {type}
       </h3>
       <p>
+        <a href="#attention" className="attention-demo-link">
+          See how context changes “bank” →
+        </a>{' '}
         Each query looks for relevant keys (K) and reads their values (V).{' '}
         {type === 'MLA'
           ? 'Each position stores one compressed vector and a positional key shared across heads. This illustrative layout uses DeepSeek-V2’s latent and positional widths.'

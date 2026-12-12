@@ -16,6 +16,7 @@ import {
 } from './simulation'
 import { embedding, tokenId, piece, decode, journeyData, stops, stopFor, type ExampleLayer } from './journey'
 import './journey.css'
+import { BankAttention } from './BankAttention'
 
 const blue = '#b6d8ff',
   lilac = '#cfc5ff',
@@ -700,12 +701,15 @@ type Props = {
   seek: (step: number) => void
   jump: (layer: number) => void
   choosePrompt: () => void
+  changeClue: (n: number) => void
   pause: () => void
 }
-export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, pause }: Props) {
+export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, changeClue, pause }: Props) {
   const level = useLevel()
   const [math, setMath] = useState(false)
-  const passes = useMemo(() => journeyData(s, run), [s, run])
+  const [blocked, setBlocked] = useState(false)
+  useEffect(() => setBlocked(false), [lesson])
+  const passes = useMemo(() => journeyData(s, run, blocked), [s, run, blocked])
   const f = frame ?? run.frames[0]
   const { stage, pass, layer } = f
   const stop = stopFor[stage]
@@ -720,6 +724,8 @@ export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, pause
   const picked = stage === 'sample'
   const projection = stage === 'project'
   const attention = stage === 'read'
+  const bankPrompt = pass === 0 && f.input === 'bank'
+  const bank = attention && bankPrompt
   const word = pieces[focus]
   const extra = thinking(s)
   const explanation: string[] = [
@@ -769,27 +775,39 @@ export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, pause
     simple
       ? 'Each piece gets a pattern. Color and size show how its numbers differ.'
       : 'The ID selects a row of numbers. Purple is negative, teal is positive. Darker cells have larger magnitudes.',
-    projection
-      ? simple
-        ? 'Look at the last piece. It needs a way to find clues, be found and share information.'
-        : 'The last piece drives the prediction. Three learned maps turn its pattern into a query to search, a key to match and a value to share.'
-      : attention
+    projection && bankPrompt
+      ? 'The query from “bank” looks for a clue. Each key tells it where to look. Each value carries what it can learn there.'
+      : projection
         ? simple
-          ? 'Follow the thickest paths. They bring the strongest clues into the new pattern.'
-          : 'The query scores each key. Thicker paths give that position’s value more weight.'
-        : simple
-          ? 'Save the clues now so the next piece can use them too.'
-          : 'Each layer keeps its own set so later tokens can look back.' +
-            (s.mla ? ' MLA stores compressed versions.' : ''),
-    simple && s.experts > 0 && f.part !== 'bus'
-      ? 'The helpers each make a small change. Put those changes together to improve the pattern.'
-      : f.part === 'bus'
-        ? 'Move the missing expert weights before using them.'
-        : s.experts
-          ? stage === 'route'
-            ? 'The router selects a few experts for this piece. Orange shows which experts will run.'
-            : 'Each expert proposes an update. Average their updates in this example, then add the result to the incoming pattern.'
-          : 'One network transforms the pattern. Its update is added back to the input.',
+          ? 'Look at the last piece. It needs a way to find clues, be found and share information.'
+          : 'The last piece drives the prediction. Three learned maps turn its pattern into a query to search, a key to match and a value to share.'
+        : attention
+          ? simple
+            ? 'Follow the thickest paths. They bring the strongest clues into the new pattern.'
+            : 'The query scores each key. Thicker paths give that position’s value more weight.'
+          : simple
+            ? 'Save the clues now so the next piece can use them too.'
+            : 'Each layer keeps its own set so later tokens can look back.' +
+              (s.mla ? ' MLA stores compressed versions.' : ''),
+    bankPrompt && f.part !== 'bus'
+      ? (a.residual[0] > 0
+          ? 'The water clue'
+          : a.residual[1] > 0
+            ? 'The money clue'
+            : 'The word without either clue') +
+        ' is now part of the input. ' +
+        (s.experts
+          ? 'Selected experts refine this updated pattern.'
+          : 'The feed-forward network refines this pattern.')
+      : simple && s.experts > 0 && f.part !== 'bus'
+        ? 'The helpers each make a small change. Put those changes together to improve the pattern.'
+        : f.part === 'bus'
+          ? 'Move the missing expert weights before using them.'
+          : s.experts
+            ? stage === 'route'
+              ? 'The router selects a few experts for this piece. Orange shows which experts will run.'
+              : 'Each expert proposes an update. Average their updates in this example, then add the result to the incoming pattern.'
+            : 'One network transforms the pattern. Its update is added back to the input.',
     f.handoff
       ? 'Send the current vector to the next device.'
       : 'Each layer reads the previous result. Tap a column to inspect its input and output.',
@@ -799,7 +817,7 @@ export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, pause
         ? 'A taller bar means a greater chance of selection. Only one token is drawn.'
         : simple
           ? 'Taller bars mean better chances. These are pretend guesses.'
-          : 'The output head usually scores each vocabulary entry. Here five example scores show how temperature and filters change the odds.',
+          : 'The output head usually scores each vocabulary entry. These five scores are scripted, so the attention experiment only changes the hidden states.',
     stage === 'reason'
       ? 'This placeholder takes another turn without adding visible text.'
       : complete
@@ -919,7 +937,7 @@ export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, pause
         </div>
         <div className="journey-scene">
           <div className="j-heading">
-            <h2>{explanation[stop]}</h2>
+            <h2>{bank ? 'What does “bank” mean here?' : explanation[stop]}</h2>
             {level === 3 && stop >= 2 && stop <= 5 && (
               <button
                 className="inspect-math"
@@ -936,15 +954,32 @@ export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, pause
               Prompt
             </button>
           </div>
-          <svg viewBox="0 0 600 340" className="j-art" role="group" aria-label={explanation[stop]}>
-            <g key={stage}>{scene}</g>
-          </svg>
-          <div className="j-note">{notes[stop]}</div>
-          {level >= 2 && (
-            <div className="j-formula">
-              {shape[stop]}
-              {level === 3 && <div>{formulas[stop]}</div>}
-            </div>
+          {bank ? (
+            <BankAttention
+              words={words}
+              a={a}
+              change={(i) => {
+                setBlocked(false)
+                changeClue(i)
+              }}
+              toggle={() => {
+                pause()
+                setBlocked(!blocked)
+              }}
+            />
+          ) : (
+            <>
+              <svg viewBox="0 0 600 340" className="j-art" role="group" aria-label={explanation[stop]}>
+                <g key={stage}>{scene}</g>
+              </svg>
+              <div className="j-note">{notes[stop]}</div>
+              {level >= 2 && (
+                <div className="j-formula">
+                  {shape[stop]}
+                  {level === 3 && <div>{formulas[stop]}</div>}
+                </div>
+              )}
+            </>
           )}
         </div>
         <div className="j-footer">
@@ -952,8 +987,14 @@ export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, pause
             <ArrowLeft />
           </button>
           <span>
-            {pass === 0 ? 'Prompt' : 'Pass ' + (pass + 1)} ·{' '}
-            {stop === 0 ? 'Qwen3 token IDs' : simple ? 'Example' : '6-value example'}
+            {bank ? 'Toy model' : pass === 0 ? 'Prompt' : 'Pass ' + (pass + 1)} ·{' '}
+            {bank
+              ? 'Hand-set features'
+              : stop === 0
+                ? 'Qwen3 token IDs'
+                : simple
+                  ? 'Example'
+                  : '6-value example'}
             {s.prefix && stop === 2 ? ' · prior prefix omitted' : ''}
           </span>
           <button className="primary" onClick={() => (complete ? seek(1) : navigate(1))}>

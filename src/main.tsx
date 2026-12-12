@@ -33,6 +33,7 @@ import { Flow } from './Flow'
 import { Drafts } from './TokenCharts'
 import {
   initial,
+  bankLesson,
   bitsLabel,
   trace,
   lessons,
@@ -122,9 +123,10 @@ function Guide({ close }: { close: () => void }) {
         <p>
           Routing, example tokens and scores are illustrative. The sample prompts use precomputed Qwen3 token
           IDs. Token journey uses a six-number network with example weights and a separate set of five example
-          output scores. Playback speed is for learning. The reasoning budget and MTP verification are
-          teaching extensions. MTP shares the output projection here. Playback also works for over-capacity
-          configurations.
+          output scores. The bank example uses a hand-built attention head with two labeled features for water
+          and money. Real models learn their own features. Sample continuations are scripted. Playback speed
+          is for learning. The reasoning budget and MTP verification are teaching extensions. MTP shares the
+          output projection here. Playback also works for over-capacity configurations.
         </p>
         <div className="sources">
           <a
@@ -272,6 +274,7 @@ function Canvas({
   system,
   setSystem,
   choosePrompt,
+  changeClue,
   map,
   view,
   setView,
@@ -290,6 +293,7 @@ function Canvas({
   system: boolean
   setSystem: (v: boolean) => void
   choosePrompt: () => void
+  changeClue: (lesson: number) => void
   setView: (v: View) => void
   lesson: number
   run: Run
@@ -367,6 +371,7 @@ function Canvas({
               seek={seek}
               jump={jump}
               choosePrompt={choosePrompt}
+              changeClue={changeClue}
               pause={pause}
             />
           )}
@@ -431,6 +436,7 @@ function Canvas({
   )
 }
 
+const attentionStart = trace(initial, bankLesson).frames.findIndex((f) => f.stage === 'read') + 1
 function App() {
   const [topic, setTopic] = useState(explorerTopic)
   function closeExplorer() {
@@ -451,6 +457,12 @@ function App() {
     function sync() {
       setTopic(explorerTopic())
       if (location.hash === '#flow') setView('flow')
+      if (location.hash === '#attention') {
+        setView('flow')
+        setSystem(false)
+        setLesson(bankLesson)
+        seek(attentionStart)
+      }
       setPlaying(false)
       setPanel('')
       setMobile('')
@@ -463,19 +475,25 @@ function App() {
   const [s, setSettings] = useState(initial)
   const [part, setPart] = useState<Part>('experts')
   const [manualPart, setManualPart] = useState<Part>()
-  const [view, setView] = useState<View>(location.hash === '#flow' ? 'flow' : 'model')
-  useEffect(() => {
-    if (topic) return
-    if (view === 'flow' && !location.hash) history.replaceState(null, '', '#flow')
-    if (view !== 'flow' && location.hash === '#flow')
-      history.replaceState(null, '', location.pathname + location.search)
-  }, [topic, view])
+  const [view, setView] = useState<View>(['#flow', '#attention'].includes(location.hash) ? 'flow' : 'model')
   const [expanded, setExpanded] = useState(false)
   const [layer, setLayer] = useState(1)
   const [hoverExpert, onHoverExpert] = useState<number>()
   const [system, setSystem] = useState(false)
-  const [lesson, setLesson] = useState(lessons.length - 1)
-  const [step, setStep] = useState(0)
+  const [lesson, setLesson] = useState(bankLesson)
+  const [step, setStep] = useState(location.hash === '#attention' ? attentionStart : 0)
+  useEffect(() => {
+    if (topic) return
+    if (
+      location.hash === '#attention' &&
+      (view !== 'flow' || step !== attentionStart || lesson !== bankLesson || system)
+    )
+      history.replaceState(null, '', location.pathname + location.search)
+    if (view === 'flow' && !location.hash) history.replaceState(null, '', '#flow')
+    if (view !== 'flow' && location.hash === '#flow')
+      history.replaceState(null, '', location.pathname + location.search)
+  }, [topic, view, step, lesson, system])
+
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(1)
   const [panel, setPanel] = useState('')
@@ -550,7 +568,7 @@ function App() {
     update(initial, 'experts')
     seek(0)
     setLayer(1)
-    setLesson(lessons.length - 1)
+    setLesson(bankLesson)
     setSpeed(1)
     setView('model')
   }
@@ -658,6 +676,10 @@ function App() {
           system={system}
           setSystem={setSystem}
           choosePrompt={() => showPanel('prompt')}
+          changeClue={(i) => {
+            setLesson(i)
+            seek(attentionStart)
+          }}
           map={map}
           view={view}
           setView={setView}

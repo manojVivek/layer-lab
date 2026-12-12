@@ -46,8 +46,9 @@ export function Calculation({
   close: () => void
 }) {
   const [mode, setMode] = useState(step === 5 ? 'Sampling' : step >= 3 ? 'Residual' : 'Attention')
-  const [channel, setChannel] = useState(0)
-  const [key, setKey] = useState(words.length - 1)
+  const bank = words.at(-1) === 'bank' && layer === 1
+  const [channel, setChannel] = useState(bank && words[3] === 'savings' ? 1 : 0)
+  const [key, setKey] = useState(bank ? 3 : words.length - 1)
   const strip = (values: number[]) => <Strip values={values} channel={channel} set={setChannel} />
   const scores = distribution(s, lesson, offset)
   const draw = sampleDraw(offset)
@@ -64,6 +65,13 @@ export function Calculation({
               One illustrative head at layer {layer}. Tap a position to compare its key with the query from “
               {words.at(-1)}”.
             </p>
+            {bank && (
+              <p>
+                Here the first two value channels stand for water and money. We assigned these features by
+                hand. The query matches the clue flag in the key. A large weight changes the representation
+                only when the value carries information.
+              </p>
+            )}
             <div className="math-pieces">
               {words.map((w, i) => (
                 <button key={i} aria-pressed={key === i} onClick={() => setKey(i)}>
@@ -78,6 +86,7 @@ export function Calculation({
             {strip(products)}
             <code>
               Σ = {sum.toFixed(3)} · divide by √{channels} → {a.scores[key].toFixed(3)}
+              {key === a.blockedIndex && ' → masked to −∞'}
             </code>
             <h3>Softmax → weighted values</h3>
             <small>Tap a cell to follow one channel. The last column sums to the blended value.</small>
@@ -92,7 +101,7 @@ export function Calculation({
               {words.map((w, i) => (
                 <button key={i} onClick={() => setKey(i)} aria-pressed={key === i}>
                   <span>{w}</span>
-                  <span>{a.scores[i].toFixed(2)}</span>
+                  <span>{i === a.blockedIndex ? '−∞' : a.scores[i].toFixed(2)}</span>
                   <span
                     style={{
                       background:

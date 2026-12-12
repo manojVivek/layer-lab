@@ -227,6 +227,18 @@ export function measure(s: Settings) {
   }
 }
 
+export const bankExamples = [
+  { clue: 'river', words: 'where the water met the green grass .' },
+  { clue: 'savings', words: 'where people came to deposit their money .' },
+  { clue: 'old', words: 'and kept walking along the busy road .' },
+].map(({ clue, words }) => ({
+  clue,
+  words,
+  prompt: 'We passed the ' + clue + ' bank',
+  alternate: 'near before as in',
+  pieces: undefined,
+}))
+
 export const lessons = [
   {
     prompt: 'The capital of France is',
@@ -254,7 +266,9 @@ export const lessons = [
     words: 'sunlight and water to grow and bloom .',
     alternate: 'water air light the',
   },
+  ...bankExamples,
 ]
+export const bankLesson = lessons.indexOf(bankExamples[0])
 
 export const sampleLogits = [3.8, 2.7, 2.3, 1.6, 1]
 export const sampleDraw = (offset: number) => (offset ? 0.16 : 0.56)
