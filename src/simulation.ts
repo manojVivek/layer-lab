@@ -230,12 +230,12 @@ export function measure(s: Settings) {
 export const lessons = [
   {
     prompt: 'The capital of France is',
-    words: 'Paris , a city on the Seine river .',
-    alternate: 'Lyon Nice Bordeaux Rouen',
+    words: 'Paris , a city on the Se ine river .',
+    alternate: 'Lyon Nice Bordeaux Madrid',
   },
   {
     prompt: 'The sky is',
-    words: 'blue because air scatters light from the sun .',
+    words: 'blue because air sc atters light from the sun .',
     alternate: 'clear bright dark cloudy',
   },
   {
@@ -246,9 +246,18 @@ export const lessons = [
   {
     prompt: 'Two plus two equals',
     words: 'four , the sum of two identical numbers .',
-    alternate: '4 five three six',
+    alternate: 'zero five three six',
+  },
+  {
+    prompt: 'A sunflower needs',
+    pieces: ['A', 'sun', 'flower', 'needs'],
+    words: 'sunlight and water to grow and bloom .',
+    alternate: 'water air light the',
   },
 ]
+
+export const sampleLogits = [3.8, 2.7, 2.3, 1.6, 1]
+export const sampleDraw = (offset: number) => (offset ? 0.16 : 0.56)
 
 export function distribution(s: Settings, lesson: number, offset: number) {
   const example = lessons[lesson]
@@ -256,7 +265,7 @@ export function distribution(s: Settings, lesson: number, offset: number) {
   const alternatives = offset
     ? ['and', 'it', 'the', 'a', 'of'].filter((w) => w !== words[offset])
     : example.alternate.split(' ')
-  const logits = [3.8, 2.7, 2.3, 1.6, 1]
+  const logits = sampleLogits
   const p = logits.map((v, i) => (i < s.topK ? Math.exp((v - logits[0]) / s.temperature) : 0))
   const sum = (a: number[]) => a.reduce((x, y) => x + y, 0)
   const cutoff = s.topP * sum(p)
@@ -293,12 +302,17 @@ export function route(s: Settings, frame: Frame | undefined, layer: number) {
     !!frame &&
     (layer > frame.layer ||
       (layer === frame.layer &&
-        ['read', 'route', 'fetch', 'transfer', 'embed', 'prefill'].includes(frame.stage)))
+        ['read', 'route', 'fetch', 'transfer', 'embed', 'lookup', 'project', 'prefill'].includes(
+          frame.stage,
+        )))
   return { ...result, pending, resident: pending ? result.before : result.resident }
 }
 
 export type Stage =
   | 'embed'
+  | 'lookup'
+  | 'project'
+  | 'logits'
   | 'prefill'
   | 'read'
   | 'route'
@@ -344,7 +358,7 @@ export function transfer(s: Settings, experts: number) {
 
 export function trace(s: Settings, lesson: number) {
   const frames: Frame[] = []
-  const prompt = lessons[lesson].prompt.split(' ')
+  const prompt = lessons[lesson].pieces ?? lessons[lesson].prompt.split(' ')
   const words: string[] = []
   const reasoning = thinking(s)
   const promptCount = s.prefix + prompt.length
@@ -377,7 +391,7 @@ export function trace(s: Settings, lesson: number) {
   }
   function sample(offset: number) {
     const candidates = distribution(s, lesson, offset)
-    const draw = offset ? 0.16 : 0.56
+    const draw = sampleDraw(offset)
     let cumulative = 0
     return candidates.find((c) => (cumulative += c.probability) >= draw)!.word
   }
@@ -385,8 +399,10 @@ export function trace(s: Settings, lesson: number) {
     layer = 1
     copied = 0
     routes = indices(s.layers).map((i) => dispatch(s, pass, i + 1, routes[i]?.resident ?? indices(s.cache)))
+    if (pass === 0) add('embed', 'embedding', 'Tokenize prompt', 1100)
+    add('lookup', 'embedding', 'Look up vectors', 850)
+    add('project', 'attention', 'Form Q, K and V', 850)
     if (pass === 0) {
-      add('embed', 'embedding', 'Tokenize prompt', 800)
       written = promptCount
       add('prefill', 'cache', 'Prefill KV cache', 1100)
     }
@@ -421,6 +437,7 @@ export function trace(s: Settings, lesson: number) {
       add('reason', 'reasoning', 'Reasoning ' + token + ' / ' + reasoning, 950)
     } else {
       const offset = words.length
+      add('logits', 'output', 'Score candidates', 850)
       words.push(sample(offset))
       add('sample', 'output', 'Sample token', 950, { offset })
       token++
@@ -447,7 +464,7 @@ export function trace(s: Settings, lesson: number) {
         })
       }
       written = promptCount + token
-      add('write', 'cache', 'Append to KV cache', 900)
+      add('write', 'cache', 'Decode text', 900)
     }
     input = token <= reasoning ? 'R' + token : words.at(-1)!
     pass++

@@ -1,0 +1,439 @@
+.flow-toggle {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  background: #e9eaf0;
+  border-radius: 10px;
+  padding: 3px;
+  width: max-content;
+}
+.flow-toggle button {
+  height: 28px;
+  padding: 0 16px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: #626476;
+}
+.flow-toggle button[aria-pressed='true'] {
+  background: white;
+  color: #262735;
+  box-shadow: 0 1px 3px #15142620;
+  font-weight: 640;
+}
+.canvas .flow-wrap,
+.journey-wrap {
+  position: absolute;
+  inset: 114px 0 0;
+  overflow: auto;
+}
+.journey-wrap {
+  container-type: size;
+}
+.journey {
+  width: min(92%, 790px);
+  min-height: 100%;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: clamp(10px, 2cqh, 18px);
+  padding: 5px 0 16px;
+}
+.journey-stops {
+  display: flex;
+  isolation: isolate;
+  justify-content: space-between;
+}
+.journey-stops button {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: #646675;
+}
+.journey-stops button:not(:last-child):after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  width: 100%;
+  height: 2px;
+  background: #d8d9e1;
+  z-index: -1;
+}
+.journey-stops button.visited:after {
+  background: #f9a077;
+}
+.journey-stops b {
+  border-radius: 50%;
+  background: white;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #d6d7df;
+  font: 500 13px var(--mono);
+}
+.journey-stops .visited b {
+  background: #fff1e9;
+  color: #b7400d;
+  border-color: #ffa77a;
+}
+.journey-stops [aria-current] {
+  color: #bf4209;
+  font-weight: 680;
+}
+.journey-stops [aria-current] b {
+  background: var(--orange);
+  border-color: var(--orange);
+  color: white;
+  box-shadow: 0 0 0 4px #ffe6da;
+}
+.journey-scene {
+  background: #fff;
+  border-radius: 16px;
+  border: 1px solid #dcdee7;
+  box-shadow: 0 4px 12px #21233f08;
+  overflow: hidden;
+}
+.j-heading,
+.j-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.j-heading {
+  padding: clamp(10px, 2cqh, 17px) 4% 0;
+}
+.j-heading h2 {
+  font-size: clamp(16px, 3.2cqw, 21px);
+  letter-spacing: -0.04em;
+}
+.j-heading button {
+  font-size: 12px;
+  gap: 5px;
+  color: #67687a;
+}
+.j-heading svg.lucide {
+  width: 14px;
+}
+.j-art {
+  display: block;
+  width: 100%;
+  height: clamp(min(53cqw, 247px), calc(100cqh - 248px), min(53cqw, 417px));
+  margin: 5px auto;
+}
+.j-art text {
+  text-anchor: middle;
+  font-weight: 600;
+  font-size: 19px;
+  letter-spacing: -0.025em;
+  fill: #323243;
+}
+.j-art .j-num,
+.j-art .j-number {
+  font: 500 16px var(--mono);
+  letter-spacing: -0.06em;
+}
+.j-art .j-number {
+  font-size: 18px;
+}
+.j-art .j-touch {
+  cursor: pointer;
+}
+.j-touch:hover rect,
+.j-touch:focus-visible rect {
+  stroke: #ee682a;
+  stroke-width: 2px;
+}
+.j-note {
+  background: #f7f7fc;
+  padding: 12px 4%;
+  border-top: 1px solid #e8e8f2;
+  line-height: 1.5;
+  color: #4d4e60;
+  font-size: 13.5px;
+  min-height: 63px;
+  display: flex;
+  align-items: center;
+}
+.j-formula {
+  font: 500 12px/1.65 var(--mono);
+  background: #f7f7fc;
+  color: #5c47aa;
+  padding: 0 4% 12px;
+}
+.j-footer span {
+  color: #565969;
+  font-size: 12px;
+}
+.j-footer button {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+.j-footer button:first-child {
+  background: white;
+  border-radius: 9px;
+  border: 1px solid #d9dbe4;
+}
+.j-flow {
+  stroke-dasharray: 9 40;
+  animation: j-signal 1.4s linear infinite;
+}
+@keyframes j-signal {
+  to {
+    stroke-dashoffset: -49;
+  }
+}
+.j-art > g {
+  animation: j-arrive 0.32s ease-out;
+}
+@keyframes j-arrive {
+  from {
+    opacity: 0.2;
+    transform: translateY(-10px);
+  }
+}
+@media (max-height: 800px) and (min-width: 621px) {
+  .flow-toggle {
+    top: 61px;
+  }
+  .canvas .flow-wrap,
+  .journey-wrap {
+    top: 102px;
+  }
+}
+@media (max-width: 620px) {
+  .flow-toggle {
+    top: 57px;
+  }
+  .canvas .flow-wrap,
+  .journey-wrap {
+    top: 98px;
+  }
+}
+@container (max-width:520px) {
+  .journey {
+    width: 95%;
+    padding-bottom: 10px;
+  }
+  .journey-stops button {
+    font-size: 11px;
+    letter-spacing: -0.04em;
+  }
+  .journey-stops b {
+    height: 26px;
+    width: 26px;
+  }
+  .journey-stops button:not(:last-child):after {
+    top: 12px;
+  }
+  .j-heading h2 {
+    font-size: 16px;
+  }
+  .j-note {
+    font-size: 13px;
+    min-height: 64px;
+    padding: 9px 4%;
+  }
+  .j-footer span {
+    font-size: 11px;
+  }
+  .j-footer button {
+    padding: 0 10px;
+  }
+  .j-formula {
+    font-size: 11px;
+  }
+  .j-art text {
+    font-size: 20px;
+  }
+  .j-art .j-num {
+    font-size: 18px;
+  }
+  .j-art .j-number {
+    font-size: 20px;
+  }
+}
+@container (max-height:470px) {
+  .journey {
+    gap: 8px;
+  }
+  .j-heading {
+    padding-top: 8px;
+  }
+  .j-note {
+    min-height: 0;
+    font-size: 12px;
+    padding: 8px 4%;
+  }
+  .j-art {
+    height: clamp(min(49cqw, 182px), calc(100cqh - 226px), min(53cqw, 240px));
+  }
+}
+.math-view {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.math-view h3 {
+  margin-top: 7px;
+}
+.math-pieces {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.math-pieces button {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.math-pieces button[aria-pressed='true'],
+.math-list button[aria-pressed='true'] {
+  background: #ffede1;
+  color: #a13a0e;
+}
+.math-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px;
+}
+.math-strip button {
+  height: 32px;
+  border-radius: 5px;
+  font: 500 clamp(10px, 2.8vw, 13px) var(--mono);
+  letter-spacing: -0.05em;
+}
+.math-strip button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px #373546;
+}
+.math-view code {
+  font: 500 12px/1.5 var(--mono);
+  color: #534395;
+}
+.math-list > * {
+  display: grid;
+  grid-template-columns: 1.4fr repeat(4, 1fr);
+  width: 100%;
+  text-align: left;
+  gap: 2px;
+  font: 500 clamp(10px, 2.6vw, 12px) var(--mono);
+  letter-spacing: -0.05em;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 0;
+}
+.math-list > *:first-child {
+  color: var(--muted);
+}
+.math-sample {
+  display: flex;
+  height: 38px;
+  position: relative;
+  margin: 6px 0;
+}
+.math-sample span {
+  display: grid;
+  place-content: center;
+  overflow: hidden;
+  font-size: 12px;
+}
+.math-sample b {
+  position: absolute;
+  width: 3px;
+  inset-block: -6px;
+  background: #db4a0b;
+}
+@container (min-height:471px) {
+  .journey:has(.j-formula) .j-art {
+    height: clamp(min(51cqw, 204px), calc(100cqh - 305px), min(52cqw, 398px));
+  }
+}
+@container (max-height:470px) {
+  .journey:has(.j-formula) .j-art {
+    height: clamp(min(51cqw, 175px), calc(100cqh - 266px), min(52cqw, 247px));
+  }
+}
+.j-heading .inspect-math {
+  margin-left: auto;
+  background: #f1eefe;
+  border-radius: 7px;
+  padding: 5px 8px;
+  color: #5b479f;
+  flex: none;
+}
+.j-heading:has(.inspect-math) .inspect-math + button {
+  font-size: 0;
+  gap: 0;
+}
+.j-arrive {
+  animation: j-pop 0.42s ease-out both;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@keyframes j-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-22px) scale(0.68);
+  }
+}
+.j-probability {
+  transform-origin: bottom;
+  transform-box: fill-box;
+  animation: j-rise 0.65s ease-out both;
+}
+@keyframes j-rise {
+  from {
+    transform: scaleY(0);
+  }
+}
+.j-spread {
+  animation: j-spread 0.6s ease-out both;
+}
+@keyframes j-spread {
+  from {
+    transform: translate(var(--offset), -66px);
+    opacity: 0;
+  }
+}
+@container (max-height:450px) {
+  .j-footer {
+    position: sticky;
+    bottom: 0;
+    background: #f8f9fbf7;
+    padding-block: 6px;
+    box-shadow: 0 -4px 9px #24243809;
+  }
+  .journey {
+    padding-bottom: 0;
+  }
+  .j-footer button {
+    height: 30px;
+  }
+}
+@container (max-width:380px) {
+  .j-heading h2 {
+    font-size: 14px;
+  }
+  .j-heading button {
+    font-size: 11px;
+  }
+  .j-heading {
+    gap: 6px;
+  }
+  .j-footer span {
+    font-size: 10px;
+  }
+}
+@media (max-width: 700px) and (min-width: 621px) {
+  .mobile-bar .detail-select {
+    padding-inline: 7px;
+  }
+}

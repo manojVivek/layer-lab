@@ -1,3 +1,4 @@
+import { useLevel } from './Detail'
 import { useId, type ReactNode } from 'react'
 import {
   indices,
@@ -129,6 +130,7 @@ export interface MapProps {
 }
 
 export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverExpert }: MapProps) {
+  const level = useLevel()
   const { m, gpuLayers } = measure(s)
   const { selected, resident, misses, pending } = route(s, frame, layer)
   const running = frame !== undefined
@@ -159,7 +161,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
   const highlighted =
     hoverExpert !== undefined && hoverExpert < s.experts ? expertPosition(hoverExpert) : null
   const widthScale = Math.sqrt(s.width / m.width)
-  const density = Math.round(16 * widthScale)
+  const density = Math.round([4, 16, 22, 28][level] * widthScale)
   const stackCount = Math.min(8, Math.ceil((s.layers - 1) / 8))
   const spacing = 7 + s.bits * 0.32
   const stackTop = 490 - spacing * (stackCount - 1)
@@ -220,8 +222,8 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
           <Callout
             x={20}
             y={outputY + 38}
-            label="Output head"
-            sub="Logits → token"
+            label={level ? 'Output head' : 'Next piece'}
+            sub={level === 0 ? 'Make a guess' : level === 3 ? 'W · 151936 × ' + s.width : 'Logits → token'}
             tx={222}
             ty={outputY + 25}
             selected={part === 'output'}
@@ -341,7 +343,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
             y={353}
             tx={206}
             ty={344}
-            label={s.experts ? 'MoE experts' : 'Feed-forward'}
+            label={level === 0 ? 'Refine' : s.experts ? 'MoE experts' : 'Feed-forward'}
             sub={s.experts ? s.active + ' of ' + s.experts + ' active' : 'Dense network'}
             selected={part === 'experts'}
           />
@@ -389,8 +391,8 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
             y={219}
             tx={208}
             ty={208}
-            label={s.mla ? 'MLA' : 'Attention'}
-            sub={m.heads + (s.mla ? ' heads' : ' Q · ' + s.groups + ' KV')}
+            label={level === 0 ? 'Look back' : s.mla ? 'MLA' : 'Attention'}
+            sub={level === 0 ? 'Find clues' : m.heads + (s.mla ? ' heads' : ' Q · ' + s.groups + ' KV')}
             selected={part === 'attention'}
           />
         </>,
@@ -405,8 +407,14 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
             y={76}
             tx={212}
             ty={87}
-            label="Embedding"
-            sub={s.width.toLocaleString('en-US') + ' dim'}
+            label={level ? 'Embedding' : 'Lookup'}
+            sub={
+              level === 0
+                ? 'Piece → numbers'
+                : level >= 2
+                  ? '151936 × ' + s.width
+                  : s.width.toLocaleString('en-US') + ' dim'
+            }
             selected={part === 'embedding'}
           />
         </>,
@@ -500,7 +508,8 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
 export function MemoryMap({ s, part, select, frame }: MapProps) {
   const { used, parts, totalMemory, exceeds, largest, host, kvPerToken, capacity: slotsReserved } = measure(s)
   const capacity = Math.max(used, totalMemory)
-  const count = 320
+  const level = useLevel()
+  const count = [60, 320, 512, 1024][level]
   // Assign fractional tiles by cumulative allocation to keep all regions contiguous.
   let allocated = 0
   const slots = parts.flatMap((p) => {
@@ -509,7 +518,7 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
     return indices(Math.round((count * allocated) / capacity) - start).map(() => p)
   })
   return (
-    <div className="memory-map">
+    <div className={'memory-map ' + (level === 0 ? 'simple-memory' : level >= 2 ? 'detail-memory' : '')}>
       <div className="row">
         <h2>GPU allocation</h2>
         <small>
@@ -531,6 +540,17 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
           {size(Math.abs(totalMemory - used))} {used > totalMemory ? 'over capacity' : 'free'}
         </small>
       </div>
+      {level === 3 &&
+        measure(s).shards.map((card) => (
+          <div className="shard-meter" key={card.id}>
+            GPU {card.id + 1} · {size(card.weights)} weights + {size(card.cache)} cache
+            <div className="fill">
+              {[card.weights, card.cache].map((v, i) => (
+                <span key={i} style={{ background: parts[i].color, width: (100 * v) / card.peak + '%' }} />
+              ))}
+            </div>
+          </div>
+        ))}
       <div className="allocations">
         {parts.map((p) => (
           <button className={part === p.id ? 'chosen' : ''} onClick={() => select(p.id)} key={p.id}>

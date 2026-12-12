@@ -49,6 +49,8 @@ import { MemoryMap, ModelMap, type MapProps } from './Map'
 import '@fontsource-variable/inter'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import './style.css'
+import { DetailProvider, DetailSelect } from './Detail'
+import { Journey } from './Journey'
 import { Explorer, explorerTopic } from './Explorer'
 
 function Guide({ close }: { close: () => void }) {
@@ -58,6 +60,14 @@ function Guide({ close }: { close: () => void }) {
         <p>
           Follow a token from the blue embedding plate through attention and the orange experts to the output
           head. Each plate represents a logical operation. Use Memory to see storage proportions.
+        </p>
+        <h3>
+          <Workflow /> Follow a token
+        </h3>
+        <p>
+          Flow opens the token journey. Tap a piece to see its ID, use Next to follow the calculation or jump
+          to a stage. Detail changes the diagrams across the app. At Research scientist level, See math opens
+          the worked example.
         </p>
         <h3>
           <Compass /> Explore architectures
@@ -110,11 +120,20 @@ function Guide({ close }: { close: () => void }) {
           are grouped. Transfer time excludes CPU computation and activation traffic.
         </p>
         <p>
-          Routing, example tokens and scores are illustrative. Prompt words stand in for tokenizer pieces.
-          Playback speed is for learning. The reasoning budget and MTP verification are teaching extensions.
-          MTP shares the output projection here. Playback also works for over-capacity configurations.
+          Routing, example tokens and scores are illustrative. The sample prompts use precomputed Qwen3 token
+          IDs. Token journey uses a six-number network with example weights and a separate set of five example
+          output scores. Playback speed is for learning. The reasoning budget and MTP verification are
+          teaching extensions. MTP shares the output projection here. Playback also works for over-capacity
+          configurations.
         </p>
         <div className="sources">
+          <a
+            href="https://huggingface.co/Qwen/Qwen3-8B/blob/main/tokenizer.json"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Tokenizer ↗
+          </a>
           <a href="https://huggingface.co/Qwen/Qwen3-30B-A3B" target="_blank" rel="noreferrer">
             MoE preset ↗
           </a>
@@ -249,6 +268,10 @@ function Comparison({
 
 type View = 'model' | 'memory' | 'flow' | 'hardware'
 function Canvas({
+  seek,
+  system,
+  setSystem,
+  choosePrompt,
   map,
   view,
   setView,
@@ -263,6 +286,10 @@ function Canvas({
 }: {
   map: MapProps
   view: View
+  seek: (step: number) => void
+  system: boolean
+  setSystem: (v: boolean) => void
+  choosePrompt: () => void
   setView: (v: View) => void
   lesson: number
   run: Run
@@ -320,7 +347,30 @@ function Canvas({
           playing={playing}
         />
       ) : view === 'flow' ? (
-        <Flow map={map} lesson={lesson} run={run} jump={jump} />
+        <>
+          <div className="flow-toggle">
+            <button aria-pressed={!system} onClick={() => setSystem(false)}>
+              Token journey
+            </button>
+            <button aria-pressed={system} onClick={() => setSystem(true)}>
+              System
+            </button>
+          </div>
+          {system ? (
+            <Flow map={map} lesson={lesson} run={run} jump={jump} />
+          ) : (
+            <Journey
+              s={map.s}
+              frame={map.frame}
+              run={run}
+              lesson={lesson}
+              seek={seek}
+              jump={jump}
+              choosePrompt={choosePrompt}
+              pause={pause}
+            />
+          )}
+        </>
       ) : view === 'memory' ? (
         <MemoryMap {...map} />
       ) : (
@@ -400,6 +450,7 @@ function App() {
   useEffect(() => {
     function sync() {
       setTopic(explorerTopic())
+      if (location.hash === '#flow') setView('flow')
       setPlaying(false)
       setPanel('')
       setMobile('')
@@ -412,11 +463,18 @@ function App() {
   const [s, setSettings] = useState(initial)
   const [part, setPart] = useState<Part>('experts')
   const [manualPart, setManualPart] = useState<Part>()
-  const [view, setView] = useState<View>('model')
+  const [view, setView] = useState<View>(location.hash === '#flow' ? 'flow' : 'model')
+  useEffect(() => {
+    if (topic) return
+    if (view === 'flow' && !location.hash) history.replaceState(null, '', '#flow')
+    if (view !== 'flow' && location.hash === '#flow')
+      history.replaceState(null, '', location.pathname + location.search)
+  }, [topic, view])
   const [expanded, setExpanded] = useState(false)
   const [layer, setLayer] = useState(1)
   const [hoverExpert, onHoverExpert] = useState<number>()
-  const [lesson, setLesson] = useState(0)
+  const [system, setSystem] = useState(false)
+  const [lesson, setLesson] = useState(lessons.length - 1)
   const [step, setStep] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(1)
@@ -438,9 +496,13 @@ function App() {
       setPlaying(false)
       return
     }
-    const timer = setTimeout(() => setStep((n) => n + 1), (frame?.duration ?? 800) / speed)
+    const normal = frame?.duration ?? 800
+    const journey = view === 'flow' && !system
+    const duration =
+      journey && frame && frame.stage !== 'sweep' ? Math.max(normal, frame.pass === 0 ? 2400 : 1400) : normal
+    const timer = setTimeout(() => setStep((n) => n + 1), duration / speed)
     return () => clearTimeout(timer)
-  }, [frame, playing, speed, complete])
+  }, [frame, playing, speed, complete, view, system])
   useEffect(() => {
     function escape(e: KeyboardEvent) {
       if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
@@ -452,7 +514,7 @@ function App() {
     window.addEventListener('keydown', escape)
     return () => window.removeEventListener('keydown', escape)
   }, [])
-  const inspected = manualPart ?? frame?.part ?? part
+  const inspected = manualPart ?? frame?.part ?? (view === 'flow' && !system ? 'embedding' : part)
   function seek(position: number) {
     setManualPart(undefined)
     setPlaying(false)
@@ -468,17 +530,27 @@ function App() {
     const next = { ...s, ...change }
     onHoverExpert(undefined)
     setSettings(next)
-    seek(0)
+    if (frame && view === 'flow' && !system) {
+      const frames = trace(next, lesson).frames
+      const match = frames.findIndex(
+        (f) =>
+          f.pass === frame.pass &&
+          f.stage === frame.stage &&
+          (f.stage !== 'sweep' || f.layer === Math.min(frame.layer, next.layers)),
+      )
+      seek(match + 1)
+    } else seek(0)
     setPart(id)
     setLayer(change.model !== undefined ? 1 : Math.min(layer, next.layers))
-    if (view === 'hardware') return
+    if (view === 'hardware' || (view === 'flow' && !system)) return
     if (id === 'memory' || id === 'activation' || id === 'runtime') setView('memory')
     else if (view !== 'flow') setView('model')
   }
   function reset() {
     update(initial, 'experts')
+    seek(0)
     setLayer(1)
-    setLesson(0)
+    setLesson(lessons.length - 1)
     setSpeed(1)
     setView('model')
   }
@@ -529,6 +601,7 @@ function App() {
         close={closeExplorer}
         update={(change, id) => {
           update(change, id)
+          seek(0)
           setView(id === 'memory' ? 'memory' : 'model')
           closeExplorer()
         }}
@@ -544,6 +617,7 @@ function App() {
         </div>
         <span className="subtitle">LLM Simulator</span>
         <nav>
+          <DetailSelect />
           {exploreButton}
           <button className="guide-link" onClick={() => showPanel('guide')} aria-label="Guide">
             <BookOpen />
@@ -560,6 +634,7 @@ function App() {
         </nav>
       </header>
       <div className="mobile-bar">
+        <DetailSelect />
         <button onClick={() => setMobile('parameters')}>
           <SlidersHorizontal />
           Parameters
@@ -579,6 +654,10 @@ function App() {
           <Parameters lesson={lesson} s={s} update={update} reset={reset} />
         </aside>
         <Canvas
+          seek={seek}
+          system={system}
+          setSystem={setSystem}
+          choosePrompt={() => showPanel('prompt')}
           map={map}
           view={view}
           setView={setView}
@@ -672,6 +751,7 @@ function App() {
           close={() => setPanel('')}
           apply={(settings) => {
             update(settings, 'experts')
+            seek(0)
             setView('model')
             setPanel('')
           }}
@@ -702,4 +782,8 @@ function App() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(
+  <DetailProvider>
+    <App />
+  </DetailProvider>,
+)

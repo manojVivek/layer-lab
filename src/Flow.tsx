@@ -389,7 +389,7 @@ export function Flow({
   const { s, frame, select, layer } = map
   const stage = frame?.stage
   const routing = frame?.part === 'experts' || stage === 'transfer' || stage === 'fetch' || stage === 'sweep'
-  const reading = stage === 'read' || stage === 'sweep'
+  const reading = stage === 'read' || stage === 'project' || stage === 'sweep'
   const writing = stage === 'prefill' || stage === 'write' || stage === 'reason'
   const source = frame?.input ?? run.prompt.at(-1)
   const returning = frame && frame !== run.frames.at(-1) && (stage === 'reason' || stage === 'write')
@@ -407,8 +407,8 @@ export function Flow({
           )}
           <div className="flow-line">
             <button
-              className={node(reading || stage === 'embed')}
-              onClick={() => select(stage === 'embed' ? 'embedding' : 'attention')}
+              className={node(reading || stage === 'embed' || stage === 'lookup')}
+              onClick={() => select(stage === 'embed' || stage === 'lookup' ? 'embedding' : 'attention')}
             >
               <div className="row">
                 <h3>
@@ -456,11 +456,17 @@ export function Flow({
           </div>
           <div
             className={
-              'edge down' + (stage === 'sample' || stage === 'reason' || frame?.drafts ? ' forward' : '')
+              'edge down' +
+              (stage === 'sample' || stage === 'logits' || stage === 'reason' || frame?.drafts
+                ? ' forward'
+                : '')
             }
           />
           <button
-            className={node(!!frame?.drafts || stage === 'sample' || stage === 'reason') + ' result'}
+            className={
+              node(!!frame?.drafts || stage === 'sample' || stage === 'logits' || stage === 'reason') +
+              ' result'
+            }
             onClick={() => select(thinkingNow ? 'reasoning' : frame?.drafts ? 'mtp' : 'output')}
           >
             <Result s={s} frame={frame} run={run} lesson={lesson} />

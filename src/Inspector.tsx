@@ -1,3 +1,4 @@
+import { useLevel } from './Detail'
 import { useState } from 'react'
 import {
   ChevronDown,
@@ -100,6 +101,7 @@ export function Inspector({
   hoverExpert,
   onHoverExpert,
 }: InspectorProps) {
+  const level = useLevel()
   const [detail, setDetail] = useState(false)
   const { capacity, m, active, total, weights, kv, kvPerToken, host, activation, readMs, gpuLayers, ffn } =
     measure(s)
@@ -221,6 +223,22 @@ export function Inspector({
       'Fixed budget',
       size(0.75 * s.cards),
     ],
+  }
+  const simple: Record<Part, string> = {
+    embedding: 'Each piece of text has a number. Use it to find the pattern that starts the calculation.',
+    attention: 'Each piece can look back at earlier pieces. It takes more clues from some than others.',
+    cache: 'The model saves clues from earlier pieces here so it can use them again.',
+    experts: moe
+      ? 'Only the orange helpers work on this piece. Another piece can use different helpers.'
+      : 'The same group works on every piece.',
+    stack: 'Each layer takes the pattern from the last one and changes it a little more.',
+    output: 'These bars show the chances of different next pieces. A taller bar means a better chance.',
+    mtp: 'Guess several pieces at once, then check which ones fit.',
+    reasoning: 'Spend extra turns working before showing the answer.',
+    bus: 'If a helper is missing, copy its numbers into the GPU before it starts.',
+    memory: 'The model keeps what it learned in these numbers. Using fewer bits for each one saves space.',
+    activation: 'Temporary space holds the patterns while the model works.',
+    runtime: 'The program needs a little room to run too.',
   }
   const [text, left, right] = info[part]
   const expert = part === 'experts' && moe
@@ -404,11 +422,13 @@ export function Inspector({
         )}
       </h3>
       {visual()}
-      <p>{text}</p>
-      <div className="insight row">
-        <b>{left}</b>
-        <span>{right}</span>
-      </div>
+      <p>{level === 0 ? simple[part] : text}</p>
+      {level > 0 && (
+        <div className="insight row">
+          <b>{left}</b>
+          <span>{right}</span>
+        </div>
+      )}
       <button
         className="details-link"
         onClick={() => {

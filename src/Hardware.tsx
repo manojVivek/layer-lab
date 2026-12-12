@@ -1,3 +1,4 @@
+import { useLevel } from './Detail'
 import { useState, useEffect, useMemo } from 'react'
 import { ArrowRight, CircleHelp, Download, Settings2, TriangleAlert } from 'lucide-react'
 import { Cards, Dialog, MachineSettings, Slider, type ControlsProps } from './Controls'
@@ -75,6 +76,7 @@ function Board({ type }: { type: 'ssd' | 'ram' | 'cpu' | 'gpu' }) {
 }
 
 function Metrics({ report, details }: { report: Report; details: () => void }) {
+  const level = useLevel()
   const { layout, ttft, rate, bound, time, costs, loadMs } = report
   return (
     <div className="estimates">
@@ -123,14 +125,23 @@ function Metrics({ report, details }: { report: Report; details: () => void }) {
               />
             ))}
           </div>
-          <div className="cost-key">
-            {costs.map((cost) => (
-              <span key={cost.name}>
-                <i style={{ background: cost.color }} />
-                {cost.name} {milliseconds(cost.ms)}
-              </span>
-            ))}
-          </div>
+          {level > 0 && (
+            <div className="cost-key">
+              {costs.map((cost) => (
+                <span key={cost.name}>
+                  <i style={{ background: cost.color }} />
+                  {cost.name} {milliseconds(cost.ms)}
+                  {level >= 2 && ' · ' + ((cost.ms / time) * 100).toFixed(1) + '%'}
+                </span>
+              ))}
+            </div>
+          )}
+          {level === 3 && (
+            <small>
+              Compute {milliseconds(report.computeMs)} · Reads {milliseconds(report.memoryMs)} · Stages can
+              overlap
+            </small>
+          )}
         </>
       )}
     </div>
@@ -233,7 +244,9 @@ export function Hardware({
   const active =
     frame?.handoff?.[1] ??
     (frame &&
-      (['embed', 'sample', 'propose', 'verify', 'resolve', 'reason', 'write'].includes(frame.stage)
+      (['embed', 'lookup', 'logits', 'sample', 'propose', 'verify', 'resolve', 'reason', 'write'].includes(
+        frame.stage,
+      )
         ? 'GPU 1'
         : layerDevice(s, frame.layer)))
   const complete = load > s.cards + 1

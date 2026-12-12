@@ -86,6 +86,8 @@ export function estimate(s: Settings, run: Run) {
             ? 'CPU layers'
             : 'Device transfers'
   return {
+    computeMs,
+    memoryMs,
     diskMs,
     residentRAM,
     uploadMs,

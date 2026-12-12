@@ -1,3 +1,4 @@
+import { DetailSelect, useLevel } from './Detail'
 import { useState, useEffect, type ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -209,6 +210,7 @@ function Experiment({
   apply?: () => void
   scale?: number
 }) {
+  const level = useLevel()
   return (
     <div className="experiment">
       <div className="experiment-heading">
@@ -228,7 +230,7 @@ function Experiment({
           <section key={i} className="experiment-card">
             <div className="figure-heading">
               <h2>{f.title}</h2>
-              <small>{f.caption}</small>
+              {level > 0 && <small>{f.caption}</small>}
             </div>
             <svg
               viewBox="0 0 440 300"
@@ -243,9 +245,17 @@ function Experiment({
                 <span>{f.metric}</span>
                 <b>{f.value}</b>
               </div>
-              <div>
+              <div className={level >= 2 ? 'fine-meter' : ''}>
                 <i style={{ width: (f.amount * 100) / scale + '%' }} />
               </div>
+              {level >= 2 && (
+                <div className="ratio-scale">
+                  <span>{((100 * f.amount) / scale).toFixed(1)}% of scale</span>
+                  {level === 3 && left.amount > 0 && (
+                    <span>{(f.amount / left.amount).toFixed(3)}× reference</span>
+                  )}
+                </div>
+              )}
             </div>
           </section>
         ))}
@@ -771,7 +781,8 @@ export function Explorer({
           LayerLab
         </div>
         <span className="subtitle">Architecture explorer</span>
-        <button className="exit-lab" onClick={close}>
+        <DetailSelect />
+        <button className="exit-lab" aria-label="Back to simulator" onClick={close}>
           <ArrowLeft />
           Back to simulator
         </button>
