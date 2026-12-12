@@ -1,5 +1,15 @@
 import { useId, type ReactNode } from 'react'
-import { indices, bitsLabel, type Settings, type Part, type Frame, route, measure, size } from './simulation'
+import {
+  indices,
+  bitsLabel,
+  cacheElements,
+  type Settings,
+  type Part,
+  type Frame,
+  route,
+  measure,
+  size,
+} from './simulation'
 
 type Palette = [string, string, string]
 const blue: Palette = ['#b7d6ff', '#91b8ee', '#6c94d3']
@@ -159,7 +169,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
       : frame && packet[frame.part]
   const cacheLevels = s.window ? 1 : 2 + Math.log2(s.context / 1024)
   const cacheDepth = 4 + s.kvBits * 0.6
-  const cacheW = Math.min(36, 22 + s.groups * 0.85 + s.batch * 0.75)
+  const cacheW = Math.min(36, 22 + (cacheElements(s) / 256) * 0.85 + s.batch * 0.75)
   const cacheTop = 247 - (cacheLevels - 1) * (cacheDepth + 5)
   const cacheX = 633
   const connectY = Math.max(170, Math.min(220, cacheTop + 16))
@@ -369,7 +379,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
                 w={d}
                 h={radius / 16 - 1.45}
                 depth={depth + 14}
-                colors={Math.floor((i * s.groups) / 8) % 2 ? lilac : violet}
+                colors={!s.mla && Math.floor((i * Math.min(8, s.groups)) / 8) % 2 ? lilac : violet}
                 lines={m.heads / 8}
               />
             )
@@ -379,8 +389,8 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
             y={219}
             tx={208}
             ty={208}
-            label="Attention"
-            sub={m.heads + ' heads'}
+            label={s.mla ? 'MLA' : 'Attention'}
+            sub={m.heads + (s.mla ? ' heads' : ' Q · ' + s.groups + ' KV')}
             selected={part === 'attention'}
           />
         </>,
@@ -421,7 +431,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
               y={247 - i * (cacheDepth + 5)}
               w={cacheW}
               h={cacheW}
-              colors={mint}
+              colors={s.mla && i === cacheLevels - 1 ? blue : mint}
               depth={cacheDepth}
               lines={4}
               cross={4}
@@ -445,7 +455,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
               fontWeight="600"
               fill={part === 'cache' ? '#d34b08' : '#24242b'}
             >
-              KV cache
+              {s.mla ? 'Latent cache' : 'KV cache'}
             </text>
             <text x={cacheX} y={cacheTop - 52} textAnchor="middle" className="map-sub">
               {running

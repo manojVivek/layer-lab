@@ -48,6 +48,7 @@ export const initial = {
   ram: 60,
   compute: 80,
   bits: 4,
+  mla: false,
   kvBits: 16,
   context: 8192,
   batch: 1,
@@ -103,13 +104,43 @@ export const pretty = (num: number) => num.toLocaleString('en-US')
 export const billions = (n: number) => (n / 1e9).toFixed(n < 1e10 ? 2 : 1) + 'B'
 export const gib = 2 ** 30
 export const size = (n: number) => (n > 0 && n < 0.1 ? (n * 1024).toFixed(1) + ' MiB' : n.toFixed(2) + ' GiB')
-export const bitsLabel = (n: number) => (n === 16 ? 'FP16' : 'INT' + n)
+// Packed bytes for 256 weights including block scales, minima and high bits.
+export const ggufTypes = [
+  { name: 'Q4_K', bytes: 144 },
+  { name: 'Q5_K', bytes: 176 },
+  { name: 'Q6_K', bytes: 210 },
+  { name: 'Q8_0', bytes: 272 },
+]
+export const bitsLabel = (n: number) =>
+  ggufTypes.find((t) => t.bytes / 32 === n)?.name ?? (n === 16 ? 'FP16' : 'INT' + n)
+export const attentionTypes = ['MHA', 'GQA', 'MQA', 'MLA']
+export function attentionName(s: Settings) {
+  if (s.mla) return 'MLA'
+  if (s.groups === 1) return 'MQA'
+  return s.groups === models[s.model].heads ? 'MHA' : 'GQA'
+}
+export function attentionSettings(s: Settings, type: string) {
+  const model = models[s.model]
+  return { mla: type === 'MLA', groups: type === 'MHA' ? model.heads : type === 'MQA' ? 1 : model.groups }
+}
+export const cacheElements = (s: Settings) => (s.mla ? 512 + 64 : 2 * 128 * s.groups)
 export const thinking = (s: Settings) => ['Off', 'Low', 'Med', 'High'].indexOf(s.effort) * 2
 export const indices = (n: number) => Array.from({ length: n }, (_, i) => i)
 
 export function preset(s: Settings, model: number) {
   const { layers, groups, width, experts } = models[model]
-  return { ...s, model, layers, groups, width, experts, active: experts ? 8 : 0, cache: experts, cpu: 0 }
+  return {
+    ...s,
+    mla: false,
+    model,
+    layers,
+    groups,
+    width,
+    experts,
+    active: experts ? 8 : 0,
+    cache: experts,
+    cpu: 0,
+  }
 }
 
 export function layerDevice(s: Settings, layer: number) {
@@ -124,7 +155,11 @@ export function measure(s: Settings) {
   const gpuLayers = s.layers - s.cpu
   const embed = 151936 * s.width
   const ends = (m.tied ? 1 : 2) * embed + s.width
-  const attention = 2 * s.width * 128 * (m.heads + s.groups)
+  // Illustrative MLA with direct queries, 128 content + 64 positional channels
+  // per head, a 512-wide latent and 128-wide values.
+  const attention = s.mla
+    ? s.width * (m.heads * (192 + 128) + 576) + 512 * m.heads * 256
+    : 2 * s.width * 128 * (m.heads + s.groups)
   const ffn = expertWeights(s)
   const fixed = attention + s.width * s.experts + 2 * s.width + 256
   const layer = fixed + ffn * (s.experts || 1)
@@ -134,7 +169,7 @@ export function measure(s: Settings) {
   const slots = s.experts ? s.cache : 1
   const weights = (((fixed + slots * ffn) * gpuLayers + ends) * s.bits) / 8 / gib
   const host = (total * s.bits) / 8 / gib - weights
-  const kvPerToken = (2 * 128 * s.groups * gpuLayers * s.kvBits) / 8
+  const kvPerToken = (cacheElements(s) * gpuLayers * s.kvBits) / 8
   const capacity = s.window || s.context
   const kv = (s.batch * capacity * kvPerToken) / gib
   // A teaching estimate for one prefill chunk with FP16 intermediates.
@@ -175,6 +210,7 @@ export function measure(s: Settings) {
     largest,
     exceeds,
     activeLayer,
+    layer,
     embed,
     total,
     active,
@@ -232,13 +268,16 @@ export function distribution(s: Settings, lesson: number, offset: number) {
 }
 
 // The same layer and pass always request the same experts, regardless of cache size.
-function dispatch(s: Settings, pass: number, layer: number, previous: number[]) {
+export function routeForToken(s: Settings, pass: number, layer: number) {
   let seed = (pass + 1) * 73591 + layer * 17593
   const pool = indices(s.experts)
-  const selected = indices(s.active).map(() => {
+  return indices(s.active).map(() => {
     seed = (seed * 48271) % 2147483647
     return pool.splice(seed % pool.length, 1)[0]
   })
+}
+function dispatch(s: Settings, pass: number, layer: number, previous: number[]) {
+  const selected = routeForToken(s, pass, layer)
   if (layer > s.layers - s.cpu) return { selected, misses: [], evicted: [], before: [], resident: [] }
   const misses = selected.filter((id) => !previous.includes(id))
   // Protect every expert needed by this dispatch before replacing the oldest idle entries.

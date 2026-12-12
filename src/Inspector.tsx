@@ -20,6 +20,7 @@ import {
   transfer,
   indices,
   bitsLabel,
+  cacheElements,
   thinking,
   type Part,
 } from './simulation'
@@ -132,22 +133,30 @@ export function Inspector({
           pretty(s.width) + ' in',
           pretty(m.intermediate) + ' hidden',
         ],
-    attention: [
-      'Attention uses queries to find relevant tokens, then blends their values. ' +
-        (s.groups === 1
-          ? 'All query heads share a single KV head.'
-          : s.groups === m.heads
-            ? 'Each query has its own KV head.'
-            : m.heads / s.groups + ' queries share each KV head.'),
-      m.heads + ' queries',
-      s.groups + ' KV heads',
-    ],
+    attention: s.mla
+      ? [
+          'Multi-head latent attention stores a shared compressed vector and a separate positional key. Each head uses these to recover its attention result.',
+          '512 latent',
+          '64 position',
+        ]
+      : [
+          'Attention uses queries to find relevant tokens, then blends their values. ' +
+            (s.groups === 1
+              ? 'All query heads share a single KV head.'
+              : s.groups === m.heads
+                ? 'Each query has its own KV head.'
+                : m.heads / s.groups + ' queries share each KV head.'),
+          m.heads + ' queries',
+          s.groups + ' KV heads',
+        ],
     cache: [
       s.window
         ? 'Only the newest ' +
           s.window +
           ' positions stay in this example. Each new entry replaces the oldest once the window fills.'
-        : 'Stored keys and values let each new token attend to earlier ones. The meter above includes the entire reserved capacity.',
+        : s.mla
+          ? 'Each cached position holds 576 values per layer in this MLA example. All query heads use the same compressed history.'
+          : 'Stored keys and values let each new token attend to earlier ones. The meter above includes the entire reserved capacity.',
       pretty(filled) + ' used',
       pretty(capacity) + ' slots',
     ],
@@ -273,6 +282,13 @@ export function Inspector({
       case 'mtp':
         return <Drafts frame={frame} slots={s.draft} />
       case 'attention':
+        if (s.mla)
+          return (
+            <div className="latent-key">
+              <span>Latent · 512</span>
+              <span>Position · 64</span>
+            </div>
+          )
         return (
           <svg viewBox="0 0 320 99" className="heads">
             {indices(m.heads).map((i) => {
@@ -461,10 +477,16 @@ export function Inspector({
                   </p>
                 )}
                 <code>
-                  {billions(total)} total × {s.bits} bits ÷ 8 ≈ {size(weights + host)}
+                  {bitsLabel(s.bits)} · {billions(total)} total × {s.bits} bits ÷ 8 ≈ {size(weights + host)}
                   <br />
                   {size(weights)} GPU · {size(host)} {s.backing}
                 </code>
+                {!Number.isInteger(s.bits) && (
+                  <p>
+                    The GGUF estimate applies a single tensor type across the model, including block metadata.
+                    Actual files can mix types and include padding and tokenizer data.
+                  </p>
+                )}
                 <p>
                   At peak bandwidth, reading active GPU weights once would take about {readMs.toFixed(2)} ms.
                   This ideal lower bound excludes compute, cache reads, host transfers and the embedding
@@ -475,12 +497,13 @@ export function Inspector({
             {(part === 'attention' || part === 'cache') && (
               <>
                 <p>
-                  Each key and each value has 128 elements per KV head. Each GPU layer stores its own pair for
-                  every token.
+                  {s.mla
+                    ? 'This hypothetical MLA variant uses direct queries, 128 content channels, 64 positional channels and 128 value channels per head. The cache stores a 512-element latent and a 64-element position key per token.'
+                    : 'Each key and value has 128 elements. Every GPU layer stores one pair per KV head for every token.'}
                 </p>
                 <code>
-                  2 × 128 × {s.groups} heads × {gpuLayers} layers × {s.kvBits / 8} bytes ={' '}
-                  {pretty(kvPerToken)} bytes per token
+                  {cacheElements(s)} values × {gpuLayers} layers × {s.kvBits / 8} bytes = {pretty(kvPerToken)}{' '}
+                  bytes per token
                   <br />
                   {pretty(capacity)} slots × {s.batch} sequences → {size(kv)}
                 </code>

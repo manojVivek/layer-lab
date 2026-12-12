@@ -36,7 +36,7 @@ export function estimate(s: Settings, run: Run) {
     if (streaming) streamingMs += (s.cpu * cpuWeights) / (s.disk * 1e6)
     const tokens = positions * s.batch
     const historyLength = Math.min(capacity, history + (positions + 1) / 2)
-    const attentionOps = 4 * m.heads * 128 * historyLength
+    const attentionOps = 2 * m.heads * (s.mla ? 320 : 256) * historyLength
     const layerOps = tokens * (2 * activeLayer + attentionOps)
     // Each batch shares the same illustrative route. Weights stream once per forward pass.
     const layerBytes = (activeLayer * s.bits) / 8 + (kvPerToken / gpuLayers) * historyLength * s.batch

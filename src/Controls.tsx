@@ -17,6 +17,10 @@ import {
   devices,
   preset,
   bitsLabel,
+  attentionTypes,
+  attentionSettings,
+  attentionName,
+  ggufTypes,
   thinking,
   type Part,
   type Settings,
@@ -338,10 +342,9 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
             />
             <Segments
               label="Attention"
-              value={s.groups}
-              options={[1, m.groups, m.heads]}
-              display={(v) => (v === 1 ? 'MQA' : v === m.heads ? 'MHA' : 'GQA')}
-              onChange={(groups) => update({ groups }, 'attention')}
+              value={attentionName(s)}
+              options={attentionTypes}
+              onChange={(v) => update(attentionSettings(s, v), 'attention')}
             />
             {s.experts > 0 && (
               <Segments
@@ -356,6 +359,13 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
                 }
               />
             )}
+            <Segments
+              label="GGUF tensor type"
+              value={s.bits}
+              options={ggufTypes.map((t) => t.bytes / 32)}
+              display={bitsLabel}
+              onChange={(bits) => update({ bits }, 'memory')}
+            />
             <div className="note">
               {billions(total)} total · {billions(active)} active per token
             </div>
@@ -509,7 +519,7 @@ export function Parameters({
         <Segments
           label="Weight precision"
           tip="Each weight uses this many bits. Lower precision saves memory but can lose detail. Here INT4 uses a quarter of the weight storage of FP16."
-          options={[16, 8, 4]}
+          options={Number.isInteger(s.bits) ? [16, 8, 4] : [16, 8, 4, s.bits]}
           value={s.bits}
           display={bitsLabel}
           onChange={(bits) => update({ bits }, 'memory')}

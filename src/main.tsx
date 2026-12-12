@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   BookOpen,
+  Compass,
   Columns2,
   Cpu,
   Workflow,
@@ -32,6 +33,7 @@ import { Flow } from './Flow'
 import { Drafts } from './TokenCharts'
 import {
   initial,
+  bitsLabel,
   trace,
   lessons,
   type Part,
@@ -47,6 +49,7 @@ import { MemoryMap, ModelMap, type MapProps } from './Map'
 import '@fontsource-variable/inter'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import './style.css'
+import { Explorer, explorerTopic } from './Explorer'
 
 function Guide({ close }: { close: () => void }) {
   return (
@@ -55,6 +58,13 @@ function Guide({ close }: { close: () => void }) {
         <p>
           Follow a token from the blue embedding plate through attention and the orange experts to the output
           head. Each plate represents a logical operation. Use Memory to see storage proportions.
+        </p>
+        <h3>
+          <Compass /> Explore architectures
+        </h3>
+        <p>
+          Open Explorer to compare two diagrams. Play a trace or drag the slider to follow one change at a
+          time. Apply to simulator brings supported settings back to the GPU map.
         </p>
         <h3>
           <MousePointer2 /> Select a component
@@ -91,8 +101,8 @@ function Guide({ close }: { close: () => void }) {
         <h3>How the simulation works</h3>
         <p>
           Architecture presets use Qwen3 specifications. The simulator estimates packed weights, reserved KV
-          capacity, temporary activations and runtime overhead in GiB. Actual engines also use quantization
-          metadata, padding and other buffers.
+          capacity, temporary activations and runtime overhead in GiB. GGUF estimates include block metadata.
+          Other formats use ideal bit packing. Engines may add padding and extra buffers.
         </p>
         <p>
           The PCIe estimate divides packed expert bytes by the selected effective bandwidth. It tracks one
@@ -176,7 +186,7 @@ function Comparison({
                 <div key={i}>
                   <h3>{i ? 'Variant' : 'Reference'}</h3>
                   <small>
-                    {calc.m.name} · {value.bits} bit · {value.cards} × {calc.device.name}
+                    {calc.m.name} · {bitsLabel(value.bits)} · {value.cards} × {calc.device.name}
                   </small>
                   {memory ? <MemoryMap {...props} /> : <ModelMap {...props} />}
                   <b>
@@ -372,6 +382,33 @@ function Canvas({
 }
 
 function App() {
+  const [topic, setTopic] = useState(explorerTopic)
+  function closeExplorer() {
+    history.replaceState(null, '', location.pathname + location.search)
+    setTopic(undefined)
+  }
+  const exploreButton = (
+    <button
+      className="explore-link"
+      onClick={() => (location.hash = 'explore/attention')}
+      aria-label="Architecture explorer"
+    >
+      <Compass />
+      <span>Explorer</span>
+    </button>
+  )
+  useEffect(() => {
+    function sync() {
+      setTopic(explorerTopic())
+      setPlaying(false)
+      setPanel('')
+      setMobile('')
+      setExpanded(false)
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
+
   const [s, setSettings] = useState(initial)
   const [part, setPart] = useState<Part>('experts')
   const [manualPart, setManualPart] = useState<Part>()
@@ -407,6 +444,7 @@ function App() {
   useEffect(() => {
     function escape(e: KeyboardEvent) {
       if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+        if (explorerTopic()) closeExplorer()
         setExpanded(false)
         setMobile('')
       }
@@ -483,6 +521,19 @@ function App() {
     jump(n)
     setManualPart(inspected)
   }
+  if (topic)
+    return (
+      <Explorer
+        topic={topic}
+        s={s}
+        close={closeExplorer}
+        update={(change, id) => {
+          update(change, id)
+          setView(id === 'memory' ? 'memory' : 'model')
+          closeExplorer()
+        }}
+      />
+    )
   const playIcon = playing ? <Pause fill="currentColor" /> : <Play fill="currentColor" />
   return (
     <div className={'app' + (expanded ? ' expanded' : '')} data-playing={playing}>
@@ -493,6 +544,7 @@ function App() {
         </div>
         <span className="subtitle">LLM Simulator</span>
         <nav>
+          {exploreButton}
           <button className="guide-link" onClick={() => showPanel('guide')} aria-label="Guide">
             <BookOpen />
             <span>Guide</span>
@@ -512,6 +564,7 @@ function App() {
           <SlidersHorizontal />
           Parameters
         </button>
+        {exploreButton}
         <button onClick={() => setMobile('inspect')}>
           <ScanSearch />
           Inspector

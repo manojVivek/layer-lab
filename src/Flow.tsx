@@ -86,7 +86,7 @@ function CacheStrip({ s, frame, run }: { s: Settings; frame?: Frame; run: Run })
       <div className="row">
         <h3>
           <Database />
-          KV cache
+          {s.mla ? 'Latent cache' : 'KV cache'}
         </h3>
         <small>
           {pretty(used)} / {pretty(s.window || s.context)}
@@ -105,9 +105,17 @@ function CacheStrip({ s, frame, run }: { s: Settings; frame?: Frame; run: Run })
         {dropped > 0 && removed.length > 0 ? (
           <del>{removed.join(' ')}</del>
         ) : writing ? (
-          'Writing K + V'
+          s.mla ? (
+            'Writing compressed state'
+          ) : (
+            'Writing K + V'
+          )
         ) : reading ? (
-          'Reusing K + V'
+          s.mla ? (
+            'Reading compressed state'
+          ) : (
+            'Reusing K + V'
+          )
         ) : s.window ? (
           'Sliding window'
         ) : (

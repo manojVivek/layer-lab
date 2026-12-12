@@ -1625,3 +1625,31 @@ a {
     animation: none;
   }
 }
+@media (max-width: 350px) {
+  footer {
+    padding-inline: 8px;
+    column-gap: 6px;
+  }
+  .transport {
+    gap: 2px;
+  }
+  .app header {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+  .app .brand {
+    font-size: 18px;
+    gap: 3px;
+  }
+  .app .brand img {
+    width: 25px;
+    height: 25px;
+  }
+  .app nav {
+    gap: 4px;
+  }
+  .app nav button.primary {
+    padding-inline: 7px;
+    white-space: nowrap;
+  }
+}
