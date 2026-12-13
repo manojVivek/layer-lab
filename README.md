@@ -4,6 +4,7 @@
 
 - [Try the attention example](https://layer-lab.manojvivek.dev/#attention). Swap “river” for “savings” or block the clue to see what changes in the representation of “bank.”
 - [Follow a token](https://layer-lab.manojvivek.dev/#flow) from its embedding through the transformer layers to the next prediction.
+- [Race two setups](https://layer-lab.manojvivek.dev/#race) on the same prompt. Follow token arrivals on a shared clock or match output positions to compare elapsed time. The race uses warm inference estimates and approximates individual layer timing within each pass.
 - [Compare architectures](https://layer-lab.manojvivek.dev/#explore/attention) and apply supported settings to the simulator.
 
 The simulator runs in your browser. It uses precomputed Qwen3 token IDs, a small illustrative network, and scripted sample scores. Memory and timing estimates depend on the selected configuration and are not hardware benchmarks.

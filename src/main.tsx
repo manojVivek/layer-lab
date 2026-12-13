@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  Flag,
   BookOpen,
   Compass,
   Columns2,
@@ -35,6 +36,7 @@ import { Flow } from './Flow'
 import { Drafts } from './TokenCharts'
 import {
   initial,
+  measure,
   bankLesson,
   formatName,
   configure,
@@ -56,6 +58,8 @@ import { MemoryMap, ModelMap, type MapProps } from './Map'
 import '@fontsource-variable/inter'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import './style.css'
+import { Race } from './Race'
+import { challenger } from './raceTiming'
 import { DetailProvider, DetailSelect } from './Detail'
 import { Journey } from './Journey'
 import { Credit } from './Credit'
@@ -115,6 +119,13 @@ function Guide({ close }: { close: () => void }) {
           Open Hardware, choose one, two or four GPUs, then load the weights from SSD. Run inference to follow
           each device. Select a GPU to jump to its first layer. Configure changes the bandwidth and compute
           assumptions.
+        </p>
+        <h3>Race two setups</h3>
+        <p>
+          Open Race to run the same prompt and output length on two setups. Choose By time to see which one
+          produces tokens sooner. Choose By token to compare the time each takes to reach the same word piece.
+          Click a white tick to pause at an arrival. The race uses warm Hardware estimates and distributes
+          each pass across layers for playback. The colored bars include expert copies and CPU work.
         </p>
         <h3>Compare real downloads</h3>
         <p>
@@ -326,7 +337,52 @@ function Comparison({
   )
 }
 
-type View = 'model' | 'memory' | 'flow' | 'hardware'
+type View = 'model' | 'memory' | 'flow' | 'hardware' | 'race'
+function Toolbar({
+  view,
+  setView,
+  expanded,
+  setExpanded,
+}: {
+  view: View
+  setView: (v: View) => void
+  expanded: boolean
+  setExpanded: (v: boolean) => void
+}) {
+  return (
+    <div className="toolbar row">
+      <div className="view-select">
+        <button aria-pressed={view === 'model'} onClick={() => setView('model')}>
+          <Box />
+          Model
+        </button>
+        <button aria-pressed={view === 'flow'} onClick={() => setView('flow')}>
+          <Workflow />
+          Flow
+        </button>
+        <button aria-pressed={view === 'memory'} onClick={() => setView('memory')}>
+          <MemoryStick />
+          Memory
+        </button>
+        <button aria-pressed={view === 'hardware'} onClick={() => setView('hardware')}>
+          <Cpu />
+          Hardware
+        </button>
+        <button aria-pressed={view === 'race'} onClick={() => setView('race')}>
+          <Flag />
+          Race
+        </button>
+      </div>
+      <button
+        className="square"
+        title={expanded ? 'Exit fullscreen' : 'Expand view'}
+        onClick={() => setExpanded(!expanded)}
+      >
+        {expanded ? <Minimize /> : <Maximize />}
+      </button>
+    </div>
+  )
+}
 function Canvas({
   seek,
   system,
@@ -371,33 +427,7 @@ function Canvas({
   }
   return (
     <main className="canvas">
-      <div className="toolbar row">
-        <div className="view-select">
-          <button aria-pressed={view === 'model'} onClick={() => setView('model')}>
-            <Box />
-            Model
-          </button>
-          <button aria-pressed={view === 'flow'} onClick={() => setView('flow')}>
-            <Workflow />
-            Flow
-          </button>
-          <button aria-pressed={view === 'memory'} onClick={() => setView('memory')}>
-            <MemoryStick />
-            Memory
-          </button>
-          <button aria-pressed={view === 'hardware'} onClick={() => setView('hardware')}>
-            <Cpu />
-            Hardware
-          </button>
-        </div>
-        <button
-          className="square"
-          title={expanded ? 'Exit fullscreen' : 'Expand model'}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? <Minimize /> : <Maximize />}
-        </button>
-      </div>
+      <Toolbar view={view} setView={setView} expanded={expanded} setExpanded={setExpanded} />
       {view === 'hardware' ? (
         <Hardware
           s={map.s}
@@ -514,6 +544,7 @@ function App() {
   useEffect(() => {
     function sync() {
       setTopic(explorerTopic())
+      if (location.hash === '#race') setView('race')
       if (location.hash === '#flow') setView('flow')
       if (location.hash === '#attention') {
         setView('flow')
@@ -545,8 +576,19 @@ function App() {
   const [part, setPart] = useState<Part>(s.variant ? 'memory' : 'experts')
   const [manualPart, setManualPart] = useState<Part>()
   const [view, setView] = useState<View>(
-    ['#flow', '#attention'].includes(location.hash) ? 'flow' : s.variant ? 'memory' : 'model',
+    location.hash === '#race'
+      ? 'race'
+      : ['#flow', '#attention'].includes(location.hash)
+        ? 'flow'
+        : s.variant
+          ? 'memory'
+          : 'model',
   )
+  const [opponent, setOpponent] = useState<Settings | null>(null)
+  const opponentSettings = useMemo(() => opponent ?? challenger(s), [opponent, s])
+  useEffect(() => {
+    if (view === 'race' && !opponent) setOpponent(opponentSettings)
+  }, [view, opponent, opponentSettings])
   const [expanded, setExpanded] = useState(false)
   const [layer, setLayer] = useState(1)
   const [hoverExpert, onHoverExpert] = useState<number>()
@@ -560,9 +602,10 @@ function App() {
       (view !== 'flow' || step !== attentionStart || lesson !== bankLesson || system)
     )
       history.replaceState(null, '', location.pathname + location.search)
-    if (view === 'flow' && !location.hash) history.replaceState(null, '', '#flow')
-    if (view !== 'flow' && location.hash === '#flow')
-      history.replaceState(null, '', location.pathname + location.search)
+    if (['', '#flow', '#race'].includes(location.hash)) {
+      const hash = view === 'race' ? '#race' : view === 'flow' ? '#flow' : ''
+      if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash)
+    }
   }, [topic, view, step, lesson, system])
 
   const [playing, setPlaying] = useState(false)
@@ -580,7 +623,7 @@ function App() {
   const frame = run.frames[step - 1]
   const complete = step === max
   useEffect(() => {
-    if (!playing) return
+    if (!playing || view === 'race') return
     if (complete) {
       setPlaying(false)
       return
@@ -609,7 +652,15 @@ function App() {
     setPlaying(false)
     setStep(position)
   }
+  function changeView(next: View) {
+    if (view === 'race' || next === 'race') setPlaying(false)
+    setView(next)
+  }
   function toggle() {
+    if (view === 'race') {
+      setPlaying(!playing)
+      return
+    }
     setManualPart(undefined)
     if (!playing && (step === 0 || complete) && view !== 'hardware') setView('flow')
     if (!playing && (step === 0 || complete)) setStep(1)
@@ -631,12 +682,13 @@ function App() {
     } else seek(0)
     setPart(id)
     setLayer(change.model !== undefined ? 1 : Math.min(layer, next.layers))
-    if (view === 'hardware' || (view === 'flow' && !system)) return
+    if (view === 'race' || view === 'hardware' || (view === 'flow' && !system)) return
     if (view === 'memory' && next.model === s.model && change.model === undefined) return
     if (id === 'memory' || id === 'activation' || id === 'runtime') setView('memory')
     else if (view !== 'flow') setView('model')
   }
   function reset() {
+    setOpponent(null)
     update(initial, 'experts')
     seek(0)
     setLayer(1)
@@ -717,9 +769,13 @@ function App() {
             <Columns2 />
             <span>Compare</span>
           </button>
-          <button className="primary" onClick={toggle}>
+          <button
+            className="primary"
+            onClick={toggle}
+            disabled={view === 'race' && (measure(s).exceeds || measure(opponentSettings).exceeds)}
+          >
             {playIcon}
-            {playing ? 'Pause' : complete ? 'Replay' : 'Run inference'}
+            {playing ? 'Pause' : view === 'race' ? 'Run race' : complete ? 'Replay' : 'Run inference'}
           </button>
         </nav>
       </header>
@@ -727,117 +783,156 @@ function App() {
         <DetailSelect />
         <button onClick={() => setMobile('parameters')}>
           <SlidersHorizontal />
-          Parameters
+          {view === 'race' ? 'Setup A' : 'Parameters'}
         </button>
         {exploreButton}
         <button onClick={() => setMobile('inspect')}>
           <ScanSearch />
-          Inspector
+          {view === 'race' ? 'Setup B' : 'Inspector'}
         </button>
       </div>
-      <div className="workspace">
-        {mobile && <button aria-label="Close panel" className="scrim" onClick={() => setMobile('')} />}
-        <aside className={'left ' + (mobile === 'parameters' ? 'open' : '')}>
-          <button className="mobile-close icon" aria-label="Close parameters" onClick={() => setMobile('')}>
-            <X />
-          </button>
-          <Parameters lesson={lesson} s={s} update={update} reset={reset} />
-        </aside>
-        <Canvas
-          seek={seek}
-          system={system}
-          setSystem={setSystem}
-          choosePrompt={() => showPanel('prompt')}
-          changeClue={(i) => {
-            setLesson(i)
-            seek(attentionStart)
-          }}
-          map={map}
-          view={view}
-          setView={setView}
-          lesson={lesson}
-          run={run}
-          jump={jump}
+      {view === 'race' ? (
+        <Race
+          a={s}
+          b={opponentSettings}
           update={update}
+          setB={setOpponent}
+          lesson={lesson}
           playing={playing}
-          pause={() => setPlaying(false)}
-          expanded={expanded}
-          setExpanded={setExpanded}
+          setPlaying={setPlaying}
+          toolbar={<Toolbar view={view} setView={changeView} expanded={expanded} setExpanded={setExpanded} />}
+          mobile={mobile}
+          setMobile={setMobile}
+          prompt={() => showPanel('prompt')}
+          edit={(i) => {
+            setPlaying(false)
+            setExpanded(false)
+            if (innerWidth <= 960) setMobile(i ? 'inspect' : 'parameters')
+            else
+              requestAnimationFrame(() =>
+                document
+                  .querySelector<HTMLSelectElement>(
+                    '.race-side.' + (i ? 'right' : 'left') + ' select[aria-label="Hardware preset"]',
+                  )
+                  ?.focus(),
+              )
+          }}
         />
-        <aside className={'right ' + (mobile === 'inspect' ? 'open' : '')}>
-          <button className="mobile-close icon" aria-label="Close inspector" onClick={() => setMobile('')}>
-            <X />
-          </button>
-          <GpuStats s={s} update={update} select={select} />
-          <Inspector {...map} lesson={lesson} setLayer={changeLayer} pause={() => setPlaying(false)} />
-        </aside>
-      </div>
-      <footer>
-        <input
-          className="timeline"
-          aria-label="Inference timeline"
-          type="range"
-          min={0}
-          max={max}
-          value={step}
-          style={{ backgroundSize: (step / max) * 100 + '% 4px, 100% 4px' }}
-          onChange={(e) => seek(+e.target.value)}
-        />
-        <div className="transport">
-          <button aria-label="Restart" disabled={!step} onClick={() => seek(0)}>
-            <RotateCcw />
-          </button>
-          <button aria-label="Step back" disabled={!step} onClick={() => seek(step - 1)}>
-            <StepBack fill="currentColor" />
-          </button>
-          <button className="play" aria-label={playing ? 'Pause playback' : 'Play'} onClick={toggle}>
-            {playIcon}
-          </button>
-          <button aria-label="Step forward" disabled={complete} onClick={() => seek(step + 1)}>
-            <StepForward fill="currentColor" />
-          </button>
-          <div className="speed">
-            <select aria-label="Speed" value={speed} onChange={(e) => setSpeed(+e.target.value)}>
-              {[0.5, 1, 2, 4].map((v) => (
-                <option key={v} value={v}>
-                  {v}×
-                </option>
-              ))}
-            </select>
-            <ChevronDown />
+      ) : (
+        <>
+          <div className="workspace">
+            {mobile && <button aria-label="Close panel" className="scrim" onClick={() => setMobile('')} />}
+            <aside className={'left ' + (mobile === 'parameters' ? 'open' : '')}>
+              <button
+                className="mobile-close icon"
+                aria-label="Close parameters"
+                onClick={() => setMobile('')}
+              >
+                <X />
+              </button>
+              <Parameters lesson={lesson} s={s} update={update} reset={reset} />
+            </aside>
+            <Canvas
+              seek={seek}
+              system={system}
+              setSystem={setSystem}
+              choosePrompt={() => showPanel('prompt')}
+              changeClue={(i) => {
+                setLesson(i)
+                seek(attentionStart)
+              }}
+              map={map}
+              view={view}
+              setView={changeView}
+              lesson={lesson}
+              run={run}
+              jump={jump}
+              update={update}
+              playing={playing}
+              pause={() => setPlaying(false)}
+              expanded={expanded}
+              setExpanded={setExpanded}
+            />
+            <aside className={'right ' + (mobile === 'inspect' ? 'open' : '')}>
+              <button
+                className="mobile-close icon"
+                aria-label="Close inspector"
+                onClick={() => setMobile('')}
+              >
+                <X />
+              </button>
+              <GpuStats s={s} update={update} select={select} />
+              <Inspector {...map} lesson={lesson} setLayer={changeLayer} pause={() => setPlaying(false)} />
+            </aside>
           </div>
-        </div>
-        <div className="tokens">
-          <button className="prompt" onClick={() => showPanel('prompt')}>
-            Prompt
-            <Pencil />
-          </button>
-          <div
-            className="stream"
-            ref={(el) => {
-              if (el) el.scrollLeft = frame?.offset ? el.scrollWidth : 0
-            }}
-          >
-            {run.prompt.map((t, i) => (
-              <span key={i}>{t}</span>
-            ))}
-            <ArrowRight />
-            {run.words.slice(0, frame?.offset ?? 0).map((t, i) => (
-              <span className="generated" key={i}>
-                {t}
+          <footer>
+            <input
+              className="timeline"
+              aria-label="Inference timeline"
+              type="range"
+              min={0}
+              max={max}
+              value={step}
+              style={{ backgroundSize: (step / max) * 100 + '% 4px, 100% 4px' }}
+              onChange={(e) => seek(+e.target.value)}
+            />
+            <div className="transport">
+              <button aria-label="Restart" disabled={!step} onClick={() => seek(0)}>
+                <RotateCcw />
+              </button>
+              <button aria-label="Step back" disabled={!step} onClick={() => seek(step - 1)}>
+                <StepBack fill="currentColor" />
+              </button>
+              <button className="play" aria-label={playing ? 'Pause playback' : 'Play'} onClick={toggle}>
+                {playIcon}
+              </button>
+              <button aria-label="Step forward" disabled={complete} onClick={() => seek(step + 1)}>
+                <StepForward fill="currentColor" />
+              </button>
+              <div className="speed">
+                <select aria-label="Speed" value={speed} onChange={(e) => setSpeed(+e.target.value)}>
+                  {[0.5, 1, 2, 4].map((v) => (
+                    <option key={v} value={v}>
+                      {v}×
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown />
+              </div>
+            </div>
+            <div className="tokens">
+              <button className="prompt" onClick={() => showPanel('prompt')}>
+                Prompt
+                <Pencil />
+              </button>
+              <div
+                className="stream"
+                ref={(el) => {
+                  if (el) el.scrollLeft = frame?.offset ? el.scrollWidth : 0
+                }}
+              >
+                {run.prompt.map((t, i) => (
+                  <span key={i}>{t}</span>
+                ))}
+                <ArrowRight />
+                {run.words.slice(0, frame?.offset ?? 0).map((t, i) => (
+                  <span className="generated" key={i}>
+                    {t}
+                  </span>
+                ))}
+                {!frame?.offset && <span className="empty-token">···</span>}
+              </div>
+            </div>
+            <div className="status" aria-live="polite">
+              <b>{complete ? 'Complete' : (frame?.action ?? 'Ready')}</b>
+              <span>
+                Step {step} / {max}
               </span>
-            ))}
-            {!frame?.offset && <span className="empty-token">···</span>}
-          </div>
-        </div>
-        <div className="status" aria-live="polite">
-          <b>{complete ? 'Complete' : (frame?.action ?? 'Ready')}</b>
-          <span>
-            Step {step} / {max}
-          </span>
-        </div>
-        <Credit />
-      </footer>
+            </div>
+            <Credit />
+          </footer>
+        </>
+      )}
       {panel === 'guide' && <Guide close={() => setPanel('')} />}
       {panel === 'compare' && (
         <Comparison

@@ -1,4 +1,4 @@
-import { gib, measure, transfer, type Run, type Settings } from './simulation.ts'
+import { gib, measure, transfer, type Frame, type Run, type Settings } from './simulation.ts'
 
 export function milliseconds(value: number) {
   if (value >= 1000) return (value / 1000).toFixed(2) + ' s'
@@ -36,8 +36,20 @@ export function estimate(s: Settings, run: Run) {
     bytesRead = 0,
     ttft = 0
 
-  function forward(positions: number, history: number) {
-    if (streaming) streamingMs += cpuWeights / (s.disk * 1e6)
+  const passes: {
+    frame: Frame
+    gpuTime: number
+    cpuTime: number
+    crossingTime: number
+    gpuMath: number
+    gpuBytes: number
+    cpuDiskTime: number
+    end: number
+  }[] = []
+  function forward(frame: Frame, positions: number, history: number) {
+    const copied = transfer(s, frame.stage === 'verify' ? 0 : frame.copied)
+    expertMs += copied.ms
+    if (streaming) streamingMs += (cpuWeights + copied.bytes) / (s.disk * 1e6)
     const tokens = positions * s.batch
     const historyLength = Math.min(capacity, history + (positions + 1) / 2)
     const attended = Math.min(historyLength, historyBudget)
@@ -56,22 +68,32 @@ export function estimate(s: Settings, run: Run) {
     computeMs += gpuMath
     memoryMs += gpuReads
     bytesRead += gpuBytes
-    gpuMs += Math.max(gpuMath, gpuReads)
-    cpuMs += Math.max(ops(cpu) / (cpuCompute * 1e9), bytes(cpu) / (s.ram * 1e6))
-    handoffMs += crossings * (0.01 + (handoffBytes * positions) / (s.link * 1e6))
+    const gpuTime = Math.max(gpuMath, gpuReads)
+    const cpuTime = Math.max(ops(cpu) / (cpuCompute * 1e9), bytes(cpu) / (s.ram * 1e6))
+    const crossingTime = 0.01 + (handoffBytes * positions) / (s.link * 1e6)
+    gpuMs += gpuTime
+    cpuMs += cpuTime
+    handoffMs += crossings * crossingTime
+    passes.push({
+      frame,
+      gpuTime,
+      cpuTime,
+      crossingTime,
+      gpuMath,
+      gpuBytes,
+      cpuDiskTime: streaming ? cpuWeights / (s.disk * 1e6) : 0,
+      end: elapsed(),
+    })
   }
 
   const elapsed = () => gpuMs + cpuMs + expertMs + handoffMs + streamingMs
   for (const frame of run.frames) {
     if (frame.stage === 'verify') {
-      forward(frame.drafts!.length, frame.committed)
+      forward(frame, frame.drafts!.length, frame.committed)
     }
     if (frame.stage !== 'sample' && frame.stage !== 'reason') continue
-    const copied = transfer(s, frame.copied)
-    expertMs += copied.ms
-    if (streaming) streamingMs += copied.bytes / (s.disk * 1e6)
     const history = frame.pass === 0 ? s.prefix : Math.max(0, frame.previousWritten - 1)
-    forward(frame.pass === 0 ? run.prompt.length : 1, history)
+    forward(frame, frame.pass === 0 ? run.prompt.length : 1, history)
     if (frame.stage === 'sample' && !ttft) ttft = elapsed()
   }
   const time = elapsed()
@@ -98,6 +120,7 @@ export function estimate(s: Settings, run: Run) {
             ? 'CPU layers'
             : 'Device transfers'
   return {
+    passes,
     computeMs,
     memoryMs,
     diskMs,
