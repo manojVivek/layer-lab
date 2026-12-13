@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Analytics } from '@vercel/analytics/react'
 import {
   Flag,
   BookOpen,
@@ -975,5 +976,6 @@ function App() {
 createRoot(document.getElementById('root')!).render(
   <DetailProvider>
     <App />
+    {location.hostname === 'layer-lab.manojvivek.dev' && <Analytics />}
   </DetailProvider>,
 )
