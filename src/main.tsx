@@ -52,6 +52,7 @@ import '@fontsource/ibm-plex-mono/latin-500.css'
 import './style.css'
 import { DetailProvider, DetailSelect } from './Detail'
 import { Journey } from './Journey'
+import { Credit } from './Credit'
 import { Explorer, explorerTopic } from './Explorer'
 
 function Guide({ close }: { close: () => void }) {
@@ -764,6 +765,7 @@ function App() {
             Step {step} / {max}
           </span>
         </div>
+        <Credit />
       </footer>
       {panel === 'guide' && <Guide close={() => setPanel('')} />}
       {panel === 'compare' && (

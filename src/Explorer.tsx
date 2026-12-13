@@ -1,3 +1,4 @@
+import { Credit } from './Credit'
 import { DetailSelect, useLevel } from './Detail'
 import { useState, useEffect, type ReactNode } from 'react'
 import {
@@ -819,6 +820,7 @@ export function Explorer({
             <ChevronDown />
           </div>
           <Lab key={topic.id} topic={topic} s={s} update={update} />
+          <Credit />
         </main>
       </div>
     </div>
