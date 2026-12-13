@@ -61,10 +61,25 @@ export const devices = [
   { name: 'M4 Max', memory: 64, bandwidth: 546, unified: true },
 ]
 
+function modelDefaults(model: number) {
+  const { layers, groups, width, experts } = models[model]
+  return {
+    variant: '',
+    tableOnDisk: false,
+    mla: false,
+    model,
+    layers,
+    groups,
+    width,
+    experts,
+    active: experts ? 8 : 0,
+    cache: experts,
+    cpu: 0,
+  }
+}
+
 export const initial = {
-  model: 0,
-  variant: '',
-  tableOnDisk: false,
+  ...modelDefaults(models.findIndex((m) => m.name === 'Qwen4-35B-A3B')),
   gpu: 2,
   cards: 1,
   disk: 5,
@@ -72,17 +87,9 @@ export const initial = {
   ram: 60,
   compute: 80,
   bits: 4,
-  mla: false,
   kvBits: 16,
   context: 8192,
   batch: 1,
-  active: 8,
-  cache: 128,
-  groups: 4,
-  layers: 48,
-  width: 2048,
-  experts: 128,
-  cpu: 0,
   flash: true,
   effort: 'Off',
   mtp: false,
@@ -152,21 +159,7 @@ export const thinking = (s: Settings) => ['Off', 'Low', 'Med', 'High'].indexOf(s
 export const indices = (n: number) => Array.from({ length: n }, (_, i) => i)
 
 export function preset(s: Settings, model: number) {
-  const { layers, groups, width, experts } = models[model]
-  return {
-    ...s,
-    variant: '',
-    tableOnDisk: false,
-    mla: false,
-    model,
-    layers,
-    groups,
-    width,
-    experts,
-    active: experts ? 8 : 0,
-    cache: experts,
-    cpu: 0,
-  }
+  return { ...s, ...modelDefaults(model) }
 }
 
 export function checkpoint(s: Settings) {

@@ -44,6 +44,14 @@ const qwen4 = preset(
 )
 const rtx5060Ti = devices.findIndex((d) => d.name === 'RTX 5060 Ti')
 
+test('the default matches the complete Qwen4 preset after switching models', () => {
+  assert.equal(models[initial.model].name, 'Qwen4-35B-A3B')
+  assert.deepEqual(initial, qwen4)
+  const previous = preset(initial, 0)
+  assert.equal(models[previous.model].name, 'Qwen3-30B-A3B')
+  assert.deepEqual(preset(previous, initial.model), initial)
+})
+
 test('Qwen4 separates routed experts, shared weights, token KV and fixed state', () => {
   const s = qwen4
   const { total, active, gpu, ngram, weights, ffn } = measure(s)
@@ -59,7 +67,6 @@ test('Qwen4 separates routed experts, shared weights, token KV and fixed state',
   assert.equal(longer.state, gpu.state)
   assert.equal(longer.kv, gpu.kv * 2)
   assert.equal(longer.index, gpu.index * 2)
-  assert.deepEqual(preset(s, 0), initial)
 })
 
 test('RTX 5060 Ti 16 GB shows Qwen4 overflow and offload at default INT4 settings', () => {
