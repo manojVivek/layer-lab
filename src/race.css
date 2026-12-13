@@ -86,6 +86,41 @@
   --accent: #087b69;
   --wash: #effaf6;
 }
+.race-lane[data-winner='true'] {
+  border-color: #e5ad36;
+  box-shadow:
+    0 0 0 2px #ffcf5938,
+    0 3px 18px #e9a12030;
+}
+.race-flag {
+  display: inline-block;
+  width: 15px;
+  height: 12px;
+  margin-right: 5px;
+  border-left: 2px solid #29252a;
+  vertical-align: -2px;
+  transform-origin: left bottom;
+}
+.race-flag::before {
+  content: '';
+  display: block;
+  height: 9px;
+  background: conic-gradient(#29252a 25%, white 0 50%, #29252a 0 75%, white 0) 0 0 / 6px 6px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .race-flag {
+    animation: race-wave 0.7s ease-in-out;
+  }
+}
+@keyframes race-wave {
+  25%,
+  75% {
+    transform: rotate(-18deg);
+  }
+  50% {
+    transform: rotate(12deg);
+  }
+}
 .race-id {
   font-size: 15px;
   letter-spacing: -0.03em;
@@ -291,10 +326,28 @@
   color: #86380e;
 }
 .race-reason {
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   align-items: center;
   min-height: 55px;
   padding: 7px 12px;
+}
+.race-reason [role='status']:empty {
+  display: none;
+}
+.race-reason > span {
+  flex: 1 1 260px;
+}
+.race-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 20px;
+  background: #ffe6a2;
+  color: #704000;
+  font-weight: 680;
 }
 .race-error {
   margin-top: 12px;

@@ -9,6 +9,7 @@ import {
   RotateCcw,
   StepBack,
   StepForward,
+  Trophy,
   X,
 } from 'lucide-react'
 import { Parameters, type Update } from './Controls'
@@ -83,6 +84,7 @@ function Lane({
   plan,
   state,
   letter,
+  winner,
   max,
   seek,
   edit,
@@ -90,6 +92,7 @@ function Lane({
   plan: Plan
   state: Snapshot
   letter: string
+  winner: boolean
   max: number
   seek?: (token: number) => void
   edit: () => void
@@ -104,7 +107,7 @@ function Lane({
   const resource = current?.resource
   const failed = exceeds
   return (
-    <article className="race-lane" aria-label={'Setup ' + letter}>
+    <article className="race-lane" data-winner={winner} aria-label={'Setup ' + letter}>
       <div className="race-line">
         <button className="race-id" onClick={edit} title={'Edit setup ' + letter}>
           <b>{letter}</b>
@@ -113,6 +116,7 @@ function Lane({
           <Pencil size={13} />
         </button>
         <strong>
+          {winner && <i className="race-flag" aria-hidden="true" />}
           {failed ? 'Over capacity' : done ? 'Finished' : !time ? 'Ready' : (current?.phase ?? 'Verified')}
         </strong>
       </div>
@@ -263,6 +267,8 @@ function Lane({
   )
 }
 
+const tieMargin = 0.0001 // milliseconds
+
 function explain(plans: Plan[], states: Snapshot[], token: boolean, clock: number) {
   const [a, b] = states
   if (plans.some((p) => p.report.layout.exceeds))
@@ -278,7 +284,7 @@ function explain(plans: Plan[], states: Snapshot[], token: boolean, clock: numbe
     token && !Number.isInteger(clock)
       ? 'Both are working toward token ' + (a.count + 1) + '.'
       : token || (a.done && b.done)
-        ? gap < 0.0001
+        ? gap < tieMargin
           ? 'Both took the same time.'
           : letter +
             ' took ' +
@@ -297,7 +303,7 @@ function explain(plans: Plan[], states: Snapshot[], token: boolean, clock: numbe
   const lag = states[slow],
     setup = plans[slow]
   const wait = lag.costs.Experts + lag.costs.SSD
-  if (a.done && b.done && gap < 0.0001) return lead
+  if (a.done && b.done && gap < tieMargin) return lead
   if (!lag.done && lag.current?.phase.startsWith('Reasoning'))
     return lead + ' ' + other + ' is spending a pass on hidden reasoning.'
   if (!lag.done && lag.current?.phase.startsWith('Verify'))
@@ -323,7 +329,7 @@ function explain(plans: Plan[], states: Snapshot[], token: boolean, clock: numbe
       setup.s.cpu +
       ' layers on the CPU.'
     )
-  if (a.count === b.count && gap < 0.0001)
+  if (a.count === b.count && gap < tieMargin)
     return (
       lead +
       ' ' +
@@ -374,6 +380,9 @@ export function Race({
   const invalid = plans.some((p) => p.report.layout.exceeds)
   const states = plans.map((p) => snapshot(p, Math.min(max, clock), token))
   const complete = clock >= max
+  const [timeA, timeB] = plans.map((p) => p.report.time)
+  const winner = complete && !invalid && Math.abs(timeA - timeB) >= tieMargin ? (timeA < timeB ? 0 : 1) : null
+  const speedup = maxTime / Math.min(timeA, timeB)
   useEffect(() => {
     setClock(0)
     setPlaying(false)
@@ -468,7 +477,19 @@ export function Race({
                 {lessons[lesson].prompt}
                 <Pencil size={14} />
               </button>
-              <div className="race-reason">{explain(plans, states, token, clock)}</div>
+              <div className="race-reason">
+                <div role="status">
+                  {winner !== null && (
+                    <span className="race-badge">
+                      <Trophy aria-hidden="true" />
+                      Setup {winner === 0 ? 'A' : 'B'} wins
+                      {speedup >= 1.01 && ' · ' + speedup.toFixed(speedup < 1.05 ? 2 : 1) + '× faster'}
+                    </span>
+                  )}
+                  {complete && !invalid && winner === null && <b>Tie</b>}
+                </div>
+                <span>{explain(plans, states, token, clock)}</span>
+              </div>
               <div className="race-pair">
                 {plans.map((plan, i) => (
                   <Lane
@@ -476,6 +497,7 @@ export function Race({
                     plan={plan}
                     state={states[i]}
                     letter={i ? 'B' : 'A'}
+                    winner={winner === i}
                     max={maxTime}
                     seek={invalid ? undefined : (n) => seek(token ? n : plan.arrivals[n - 1])}
                     edit={() => edit(i)}
