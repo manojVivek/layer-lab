@@ -1,6 +1,8 @@
 export const models = [
   {
     name: 'Qwen3-30B-A3B',
+    vocab: 151936,
+    headDim: 128,
     layers: 48,
     width: 2048,
     heads: 32,
@@ -11,6 +13,8 @@ export const models = [
   },
   {
     name: 'Qwen3-8B',
+    vocab: 151936,
+    headDim: 128,
     layers: 36,
     width: 4096,
     heads: 32,
@@ -21,6 +25,8 @@ export const models = [
   },
   {
     name: 'Qwen3-1.7B',
+    vocab: 151936,
+    headDim: 128,
     layers: 28,
     width: 2048,
     heads: 16,
@@ -29,12 +35,26 @@ export const models = [
     intermediate: 6144,
     tied: true,
   },
+  {
+    name: 'Qwen4-35B-A3B',
+    vocab: 248320,
+    headDim: 256,
+    layers: 40,
+    width: 2048,
+    heads: 16,
+    groups: 2,
+    experts: 256,
+    intermediate: 512,
+    tied: false,
+    hybrid: true,
+  },
 ]
 
 export const devices = [
   { name: 'RTX 3060', memory: 12, bandwidth: 360 },
   { name: 'RTX 4080', memory: 16, bandwidth: 716.8 },
   { name: 'RTX 4090', memory: 24, bandwidth: 1008 },
+  { name: 'RTX 5060 Ti', memory: 16, bandwidth: 448 },
   { name: 'A6000', memory: 48, bandwidth: 768 },
   { name: 'H100 SXM', memory: 80, bandwidth: 3350 },
 ]
@@ -123,7 +143,7 @@ export function attentionSettings(s: Settings, type: string) {
   const model = models[s.model]
   return { mla: type === 'MLA', groups: type === 'MHA' ? model.heads : type === 'MQA' ? 1 : model.groups }
 }
-export const cacheElements = (s: Settings) => (s.mla ? 512 + 64 : 2 * 128 * s.groups)
+export const cacheElements = (s: Settings) => (s.mla ? 512 + 64 : 2 * models[s.model].headDim * s.groups)
 export const thinking = (s: Settings) => ['Off', 'Low', 'Med', 'High'].indexOf(s.effort) * 2
 export const indices = (n: number) => Array.from({ length: n }, (_, i) => i)
 
@@ -153,42 +173,68 @@ export function measure(s: Settings) {
   const m = models[s.model]
   const device = devices[s.gpu]
   const gpuLayers = s.layers - s.cpu
-  const embed = 151936 * s.width
+  const embed = m.vocab * s.width
   const ends = (m.tied ? 1 : 2) * embed + s.width
-  // Illustrative MLA with direct queries, 128 content + 64 positional channels
-  // per head, a 512-wide latent and 128-wide values.
+  const ffn = expertWeights(s)
+  const packed = (parameters: number) => (parameters * s.bits) / 8 / gib
+  // Qwen4's n-gram table stays in host RAM. The optional draft module lives on GPU 1.
+  // Both are additional to the advertised 35B text backbone.
+  const ngram = m.hybrid ? packed(10_000_000 * 2048) : 0
+  const draftWeights = m.hybrid && s.mtp ? packed(2e9) : 0
+  const capacity = s.window || s.context
+  const kvBytes = (cacheElements(s) * s.kvBits) / 8
+  // Gated queries and a 4-query, 1-key indexer in Qwen Sparse Attention.
   const attention = s.mla
     ? s.width * (m.heads * (192 + 128) + 576) + 512 * m.heads * 256
-    : 2 * s.width * 128 * (m.heads + s.groups)
-  const ffn = expertWeights(s)
-  const fixed = attention + s.width * s.experts + 2 * s.width + 256
-  const layer = fixed + ffn * (s.experts || 1)
-  const activeLayer = fixed + ffn * (s.active || 1)
-  const total = layer * s.layers + ends
-  const active = activeLayer * s.layers + ends
-  const slots = s.experts ? s.cache : 1
-  const weights = (((fixed + slots * ffn) * gpuLayers + ends) * s.bits) / 8 / gib
-  const host = (total * s.bits) / 8 / gib - weights
-  const kvPerToken = (cacheElements(s) * gpuLayers * s.kvBits) / 8
-  const capacity = s.window || s.context
-  const kv = (s.batch * capacity * kvPerToken) / gib
+    : s.width * (m.headDim * ((m.hybrid ? 3 : 2) * m.heads + 2 * s.groups) + (m.hybrid ? 640 : 0))
+  // Gated DeltaNet projects Q,K (16 × 128 each), V, gate and output (32 × 128 each).
+  const delta = s.width * (2 * 2048 + 3 * 4096 + 2 * 32) + 8192 * 4
+  // One shared expert and two four-branch residual mixers of rank 256 per hybrid block.
+  const shared = m.hybrid ? ffn + s.width + 2 * (4 * s.width * (256 + 256 + 4)) : 0
+  const fixed = shared + s.width * s.experts + 2 * s.width + 2 * m.headDim
+  const through = (n: number) => (m.hybrid ? Math.floor(n / 4) : n)
+  function section(first: number, last: number) {
+    const count = last - first + 1
+    const kvLayers = through(last) - through(first - 1)
+    const linear = count - kvLayers
+    const common = fixed * count + kvLayers * attention + linear * delta
+    const active = common + count * ffn * (s.active || 1)
+    const total = common + count * ffn * (s.experts || 1)
+    const kvPerToken = kvLayers * kvBytes
+    const kv = (s.batch * capacity * kvPerToken) / gib
+    // FP32 recurrent matrices, three FP16 convolution history rows and one
+    // FP16 index key per four positions in each sparse attention layer.
+    const state = (s.batch * linear * (32 * 128 * 128 * 4 + 3 * 8192 * 2)) / gib
+    const index = m.hybrid && !s.mla ? (s.batch * kvLayers * Math.ceil(capacity / 4) * 128 * 2) / gib : 0
+    return { count, kvLayers, linear, active, total, kvPerToken, kv, state, index, cache: kv + state + index }
+  }
+  const gpu = section(1, gpuLayers)
+  const cpu = section(gpuLayers + 1, s.layers)
+  const total = gpu.total + cpu.total + ends
+  const active = gpu.active + cpu.active + ends - (m.hybrid ? embed - s.width : 0)
+  const offloaded = ffn * (s.experts - s.cache)
+  const weights = packed(gpu.total - offloaded * gpuLayers + ends) + draftWeights
+  const host = packed(cpu.total + offloaded * gpuLayers)
+  const { kv, kvPerToken } = gpu
   // A teaching estimate for one prefill chunk with FP16 intermediates.
   const chunk = Math.min(s.context, 512)
-  const scratch = s.flash ? 0 : m.heads * chunk * s.context
+  const historyBudget = m.hybrid && !s.mla ? 2048 : Infinity
+  const scratch = s.flash || !gpu.kvLayers ? 0 : m.heads * chunk * Math.min(s.context, historyBudget)
   const activation =
-    (2 * s.batch * (chunk * (s.width * 6 + 2 * m.intermediate * (s.active || 1)) + scratch)) / gib
+    (2 *
+      s.batch *
+      (chunk * (s.width * 6 + 2 * m.intermediate * ((s.active || 1) + (m.hybrid ? 1 : 0))) + scratch)) /
+    gib
   const runtime = 0.75 * s.cards
   const allocatedActivations = activation * s.cards
-  const used = weights + kv + allocatedActivations + runtime
+  const used = weights + gpu.cache + allocatedActivations + runtime
   const totalMemory = device.memory * s.cards
   // Input and output live together on the first device, including tied embeddings.
-  const perLayer = ((fixed + slots * ffn) * s.bits) / 8 / gib
   const shards = indices(s.cards).map((id) => {
     const first = Math.ceil((id * gpuLayers) / s.cards) + 1
     const last = Math.ceil(((id + 1) * gpuLayers) / s.cards)
-    const count = last - first + 1
-    const localWeights = count * perLayer + (id === 0 ? (ends * s.bits) / 8 / gib : 0)
-    const cache = (kv * count) / gpuLayers
+    const { count, total, cache } = section(first, last)
+    const localWeights = packed(total - count * offloaded) + (id === 0 ? packed(ends) + draftWeights : 0)
     const peak = localWeights + cache + activation + runtime / s.cards
     return { id, first, last, count, weights: localWeights, cache, peak }
   })
@@ -196,11 +242,11 @@ export function measure(s: Settings) {
   const exceeds = largest.peak > device.memory
   const parts = [
     { id: 'memory', name: 'Model weights', value: weights, color: '#a597f5' },
-    { id: 'cache', name: 'KV cache', value: kv, color: '#64cdb0' },
+    { id: 'cache', name: m.hybrid ? 'KV + state' : 'KV cache', value: gpu.cache, color: '#64cdb0' },
     { id: 'activation', name: 'Activations', value: allocatedActivations, color: '#ff995e' },
     { id: 'runtime', name: 'Runtime overhead', value: runtime, color: '#9ebbe4' },
   ] as const
-  const readMs = ((gpuLayers * activeLayer + embed) * s.bits) / 8 / (device.bandwidth * 1e6)
+  const readMs = ((gpu.active + embed) * s.bits) / 8 / (device.bandwidth * 1e6)
   return {
     m,
     device,
@@ -209,8 +255,12 @@ export function measure(s: Settings) {
     shards,
     largest,
     exceeds,
-    activeLayer,
-    layer,
+    gpu,
+    cpu,
+    firstLayer: section(1, 1).total,
+    historyBudget,
+    ngram,
+    draftWeights,
     embed,
     total,
     active,

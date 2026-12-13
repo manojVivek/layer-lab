@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Pencil } from 'lucide-react'
 import { useLevel } from './Detail'
 import {
   indices,
+  models,
   distribution,
   sampleLogits,
   sampleDraw,
@@ -347,7 +348,7 @@ function Attention({ a, words, cache }: { a: ExampleLayer; words: string[]; cach
         <>
           <Label y={282}>{level === 0 ? 'Save these clues for later' : 'Keys above · values below'}</Label>
           <Label y={313} mono>
-            {count} positions · layer 1
+            {count} positions · example head
           </Label>
         </>
       ) : (
@@ -444,7 +445,7 @@ function Mix({ a, frame, s }: { a: ExampleLayer; frame: Frame; s: Settings }) {
             )
           })}
           <Label y={315}>
-            {n} of {s.experts} experts selected
+            {n} of {s.experts} experts selected{models[s.model].hybrid && ' + 1 shared'}
           </Label>
         </g>
       ) : (
@@ -787,8 +788,10 @@ export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, chang
             : 'The query scores each key. Thicker paths give that position’s value more weight.'
           : simple
             ? 'Save the clues now so the next piece can use them too.'
-            : 'Each layer keeps its own set so later tokens can look back.' +
-              (s.mla ? ' MLA stores compressed versions.' : ''),
+            : models[s.model].hybrid
+              ? 'Every fourth layer saves token history. The other layers update a running summary.'
+              : 'Each layer keeps its own set so later tokens can look back.' +
+                (s.mla ? ' MLA stores compressed versions.' : ''),
     bankPrompt && f.part !== 'bus'
       ? (a.residual[0] > 0
           ? 'The water clue'
@@ -826,12 +829,12 @@ export function Journey({ s, run, lesson, frame, seek, jump, choosePrompt, chang
   ]
   const shape = [
     'Qwen3 tokenizer · ' + run.prompt.length + ' integer IDs',
-    'Embedding table · 151936 × ' + s.width + ' → ' + s.width + ' channels',
+    'Embedding table · ' + models[s.model].vocab + ' × ' + s.width + ' → ' + s.width + ' channels',
     projection
       ? 'Preset · ' + s.width + ' input channels · example uses 6'
       : s.mla
         ? 'MLA · 576 cached values per position'
-        : 'KV per position · 2 × ' + s.groups + ' × 128 · ' + s.kvBits + ' bit',
+        : 'KV per position · 2 × ' + s.groups + ' × ' + models[s.model].headDim + ' · ' + s.kvBits + ' bit',
     s.width + ' → ' + (s.experts ? s.active + ' expert branches' : 'dense FFN') + ' → ' + s.width,
     'Layer ' + layer + ' / ' + s.layers + ' · ' + layerDevice(s, layer) + ' · width ' + s.width,
     f.drafts

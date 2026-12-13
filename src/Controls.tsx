@@ -349,7 +349,7 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
             {s.experts > 0 && (
               <Segments
                 label="Experts per layer"
-                options={[32, 64, 128]}
+                options={m.hybrid ? [32, 64, 128, 256] : [32, 64, 128]}
                 value={s.experts}
                 onChange={(experts) =>
                   update(
@@ -526,7 +526,7 @@ export function Parameters({
         />
         {!!s.experts && (
           <Slider
-            label="Active experts"
+            label={models[s.model].hybrid ? 'Routed experts' : 'Active experts'}
             tip="How many expert networks each token visits per layer. Increasing this adds work. A3B describes the approximate active parameter count at the preset settings."
             min={1}
             max={16}

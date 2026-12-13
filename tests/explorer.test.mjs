@@ -7,33 +7,85 @@ import {
   initial,
   ggufTypes,
   models,
+  devices,
   preset,
   routeForToken,
   trace,
   bitsLabel,
   gib,
 } from '../src/simulation.ts'
+import { estimate } from '../src/performance.ts'
 import { speculation, sentence, prefixReuse, pageTable, schedule } from '../src/experiments.ts'
 
 test('all attention layouts reserve the expected cache across GPU shards', () => {
   for (const model of models.keys()) {
     const s = { ...preset(initial, model), cards: 2, cpu: 3, batch: 4, kvBits: 8 }
-    const values = { MHA: 256 * models[model].heads, GQA: 256 * models[model].groups, MQA: 256, MLA: 576 }
+    const { heads, groups, hybrid } = models[model]
+    const pair = hybrid ? 512 : 256
+    const values = { MHA: pair * heads, GQA: pair * groups, MQA: pair, MLA: 576 }
     for (const [name, width] of Object.entries(values)) {
       const config = { ...s, ...attentionSettings(s, name) }
       assert.equal(attentionName(config), name)
       const size = measure(config)
-      assert.equal(size.kvPerToken, width * (s.layers - s.cpu))
+      assert.equal(size.kvPerToken, width * (hybrid ? 9 : s.layers - s.cpu))
       assert.equal(size.kv * gib, size.kvPerToken * s.batch * s.context)
       assert.equal(
         size.shards.reduce((total, card) => total + card.cache, 0),
-        size.kv,
+        size.gpu.cache,
       )
       assert.equal(measure({ ...config, window: 6 }).kv * gib, size.kvPerToken * s.batch * 6)
       assert.equal(attentionName(preset(config, model)), 'GQA')
     }
   }
 })
+const qwen4 = preset(
+  initial,
+  models.findIndex((m) => m.name === 'Qwen4-35B-A3B'),
+)
+const rtx5060Ti = devices.findIndex((d) => d.name === 'RTX 5060 Ti')
+
+test('Qwen4 separates routed experts, shared weights, token KV and fixed state', () => {
+  const s = qwen4
+  const { total, active, gpu, ngram, weights, ffn } = measure(s)
+  assert.deepEqual([s.layers, s.experts, s.active, s.cache], [40, 256, 8, 256])
+  assert.equal(Math.round(total / 1e9), 35)
+  assert.equal(Math.round(active / 1e9), 3)
+  assert.equal(ngram * gib, (10_000_000 * 2048) / 2)
+  assert.equal(measure({ ...s, mtp: true }).weights, weights + 1e9 / gib)
+  assert.equal(measure({ ...s, cache: 8 }).host * gib, (40 * (256 - 8) * ffn) / 2)
+  assert.deepEqual([gpu.kvLayers, gpu.linear, gpu.kvPerToken], [10, 30, 20480])
+  assert.equal(gpu.state * gib, 30 * (32 * 128 * 128 * 4 + 3 * 8192 * 2))
+  const longer = measure({ ...s, context: s.context * 2 }).gpu
+  assert.equal(longer.state, gpu.state)
+  assert.equal(longer.kv, gpu.kv * 2)
+  assert.equal(longer.index, gpu.index * 2)
+  assert.deepEqual(preset(s, 0), initial)
+})
+
+test('RTX 5060 Ti 16 GB shows Qwen4 overflow and offload at default INT4 settings', () => {
+  const s = { ...qwen4, gpu: rtx5060Ti }
+  const before = measure(s)
+  assert.equal(before.device.bandwidth, 448)
+  assert.equal(before.totalMemory, 16)
+  assert.equal(before.exceeds, true)
+  const fit = { ...s, cpu: 4 }
+  const report = estimate(fit, trace(fit, 0))
+  const after = report.layout
+  assert.equal(after.exceeds, false)
+  assert.equal(after.weights + after.host, before.weights)
+  assert.equal(report.residentRAM, after.host + after.ngram)
+  assert.equal(report.cpuCache + after.gpu.cache, before.gpu.cache)
+  assert.ok(Number.isFinite(report.rate) && report.rate > 0)
+  const split = measure({ ...s, cards: 4, cpu: 1 })
+  assert.equal(
+    split.shards.reduce((sum, card) => sum + card.peak, 0),
+    split.used,
+  )
+  const firstOnly = measure({ ...s, cpu: 39 })
+  assert.equal(firstOnly.kv, 0)
+  assert.ok(firstOnly.gpu.cache > 0)
+})
+
 test('packed weight estimates include metadata and sum across GPU and host', () => {
   const expected = { Q4_K: 144, Q5_K: 176, Q6_K: 210, Q8_0: 272 }
   for (const { name, bytes } of ggufTypes) {

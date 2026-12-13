@@ -29,7 +29,7 @@ import { Probabilities, Drafts } from './TokenCharts'
 import type { MapProps } from './Map'
 
 export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, 'select'>) {
-  const { device, used, parts, host, totalMemory, largest, exceeds: over } = measure(s)
+  const { device, used, parts, host, ngram, totalMemory, largest, exceeds: over } = measure(s)
   return (
     <section className="gpu">
       <h2>
@@ -70,6 +70,7 @@ export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, '
           </button>
         ))}
       </div>
+      {!!ngram && <small>N-gram table · {size(ngram)} in RAM</small>}
       {host > 0.0001 && (
         <small>
           {size(host)} offloaded to {s.backing}
@@ -103,10 +104,27 @@ export function Inspector({
 }: InspectorProps) {
   const level = useLevel()
   const [detail, setDetail] = useState(false)
-  const { capacity, m, active, total, weights, kv, kvPerToken, host, activation, readMs, gpuLayers, ffn } =
-    measure(s)
+  const {
+    capacity,
+    m,
+    active,
+    total,
+    weights,
+    kv,
+    kvPerToken,
+    host,
+    activation,
+    readMs,
+    gpuLayers,
+    ffn,
+    gpu,
+    draftWeights,
+    ngram,
+  } = measure(s)
   const { selected, resident, misses, pending, evicted } = route(s, frame, layer)
   const moe = s.experts > 0
+  const linear = m.hybrid && layer % 4 !== 0
+  const tokenLayer = s.mla ? 'MLA' : 'Sparse'
   const title = part === 'experts' && !moe ? 'Feed-forward network' : names[part]
   const filled = frame?.committed ?? Math.min(capacity, s.prefix)
   const offset = frame?.offset ?? 0
@@ -126,7 +144,10 @@ export function Inspector({
               s.active +
               ' of ' +
               s.experts +
-              ' experts for each token. Only the selected experts do the feed-forward work.',
+              ' experts for each token.' +
+              (m.hybrid
+                ? ' One shared expert also runs every time.'
+                : ' Only the selected experts do the feed-forward work.'),
           billions(active) + ' active',
           billions(total) + ' total',
         ]
@@ -135,22 +156,30 @@ export function Inspector({
           pretty(s.width) + ' in',
           pretty(m.intermediate) + ' hidden',
         ],
-    attention: s.mla
+    attention: linear
       ? [
-          'Multi-head latent attention stores a shared compressed vector and a separate positional key. Each head uses these to recover its attention result.',
-          '512 latent',
-          '64 position',
+          'Gated DeltaNet folds the new token into a running summary. It updates the same memory at every step. Every fourth layer can look up individual tokens.',
+          '16 Q/K heads',
+          '32 value heads',
         ]
-      : [
-          'Attention uses queries to find relevant tokens, then blends their values. ' +
-            (s.groups === 1
-              ? 'All query heads share a single KV head.'
-              : s.groups === m.heads
-                ? 'Each query has its own KV head.'
-                : m.heads / s.groups + ' queries share each KV head.'),
-          m.heads + ' queries',
-          s.groups + ' KV heads',
-        ],
+      : s.mla
+        ? [
+            'Multi-head latent attention stores a shared compressed vector and a separate positional key. Each head uses these to recover its attention result.',
+            '512 latent',
+            '64 position',
+          ]
+        : [
+            (m.hybrid
+              ? 'An index selects blocks of up to 2,048 tokens in total. Attention blends their values. '
+              : 'Attention uses queries to find relevant tokens, then blends their values. ') +
+              (s.groups === 1
+                ? 'All query heads share a single KV head.'
+                : s.groups === m.heads
+                  ? 'Each query has its own KV head.'
+                  : m.heads / s.groups + ' queries share each KV head.'),
+            m.heads + ' queries',
+            s.groups + ' KV heads',
+          ],
     cache: [
       s.window
         ? 'Only the newest ' +
@@ -158,7 +187,9 @@ export function Inspector({
           ' positions stay in this example. Each new entry replaces the oldest once the window fills.'
         : s.mla
           ? 'Each cached position holds 576 values per layer in this MLA example. All query heads use the same compressed history.'
-          : 'Stored keys and values let each new token attend to earlier ones. The meter above includes the entire reserved capacity.',
+          : m.hybrid
+            ? 'Only every fourth layer saves keys and values. Longer prompts grow that cache while the other layers keep a fixed-size summary.'
+            : 'Stored keys and values let each new token attend to earlier ones. The meter above includes the entire reserved capacity.',
       pretty(filled) + ' used',
       pretty(capacity) + ' slots',
     ],
@@ -168,9 +199,11 @@ export function Inspector({
       bitsLabel(s.bits),
     ],
     stack: [
-      'Each block repeats attention and a ' +
-        (moe ? 'mixture of experts' : 'feed-forward network') +
-        '. Every layer has its own weights and KV history.',
+      m.hybrid
+        ? 'Three layers update a running summary. The fourth reads individual tokens. Each layer then runs the routed experts and one shared expert.'
+        : 'Each block repeats attention and a ' +
+          (moe ? 'mixture of experts' : 'feed-forward network') +
+          '. Every layer has its own weights and KV history.',
       gpuLayers + ' on GPU',
       s.cpu + ' on CPU',
     ],
@@ -226,10 +259,14 @@ export function Inspector({
   }
   const simple: Record<Part, string> = {
     embedding: 'Each piece of text has a number. Use it to find the pattern that starts the calculation.',
-    attention: 'Each piece can look back at earlier pieces. It takes more clues from some than others.',
+    attention: linear
+      ? 'This layer keeps a short summary. Each new piece changes what it remembers.'
+      : 'Each piece can look back at earlier pieces. It takes more clues from some than others.',
     cache: 'The model saves clues from earlier pieces here so it can use them again.',
     experts: moe
-      ? 'Only the orange helpers work on this piece. Another piece can use different helpers.'
+      ? m.hybrid
+        ? 'The orange helpers work on this piece. One more helper works on every piece.'
+        : 'Only the orange helpers work on this piece. Another piece can use different helpers.'
       : 'The same group works on every piece.',
     stack: 'Each layer takes the pattern from the last one and changes it a little more.',
     output: 'These bars show the chances of different next pieces. A taller bar means a better chance.',
@@ -250,12 +287,36 @@ export function Inspector({
       ))}
     </div>
   )
+  const hybridLayers = m.hybrid && (
+    <>
+      <div className="block-grid hybrid-layers">
+        {indices(s.layers).map((i) => (
+          <i
+            key={i}
+            title={`Layer ${i + 1} · ${(i + 1) % 4 ? 'Gated DeltaNet' : tokenLayer} · ${i < gpuLayers ? 'GPU' : 'CPU'}`}
+            aria-current={layer === i + 1}
+            style={{ opacity: i < gpuLayers ? 1 : 0.4 }}
+          />
+        ))}
+      </div>
+      <div className="grid-key row">
+        <span>
+          <i style={{ background: '#afa3fa' }} />
+          Linear
+        </span>
+        <span>
+          <i style={{ background: '#64cdb0' }} />
+          {tokenLayer}
+        </span>
+      </div>
+    </>
+  )
   function visual() {
     switch (part) {
       case 'experts':
         return moe ? (
           <div>
-            <div className="expert-grid">
+            <div className="expert-grid" data-count={s.experts}>
               {indices(s.experts).map((id) => (
                 <i
                   key={id}
@@ -300,6 +361,7 @@ export function Inspector({
       case 'mtp':
         return <Drafts frame={frame} slots={s.draft} />
       case 'attention':
+        if (linear) return hybridLayers
         if (s.mla)
           return (
             <div className="latent-key">
@@ -340,10 +402,17 @@ export function Inspector({
             </div>
             <small>
               {size((filled * s.batch * kvPerToken) / 2 ** 30)} written · {size(kv)} reserved
+              {m.hybrid && (
+                <>
+                  <br />
+                  {size(gpu.state)} state · {size(gpu.index)} index
+                </>
+              )}
             </small>
           </>
         )
       case 'stack':
+        if (m.hybrid) return hybridLayers
         return (
           <div className="block-grid">
             {indices(s.layers).map((i) => (
@@ -400,7 +469,7 @@ export function Inspector({
         <h2>
           <ScanSearch /> Inspector
         </h2>
-        {(expert || part === 'attention' || part === 'bus') && (
+        {(expert || part === 'attention' || part === 'bus' || (part === 'stack' && m.hybrid)) && (
           <div className="layer-switch">
             <button aria-label="Previous layer" disabled={layer === 1} onClick={() => setLayer(layer - 1)}>
               <ChevronLeft />
@@ -413,7 +482,7 @@ export function Inspector({
         )}
       </div>
       <h3>
-        {title}
+        {part === 'attention' && m.hybrid ? (linear ? 'Gated DeltaNet' : tokenLayer + ' attention') : title}
         {expert && hoverExpert !== undefined && (
           <small>
             #{hoverExpert + 1} · {selected.includes(hoverExpert) ? 'active' : 'idle'} ·{' '}
@@ -497,13 +566,22 @@ export function Inspector({
                 {moe && (
                   <p>
                     The “A” in A3B describes roughly three billion active parameters in the original MoE
-                    preset. Here the active count includes shared weights, embeddings and the selected
-                    networks across all layers.
+                    preset.{' '}
+                    {m.hybrid
+                      ? 'The estimate counts the output head, one input row and the shared and routed work across all layers.'
+                      : 'Here the active count includes shared weights, embeddings and the selected networks across all layers.'}
                   </p>
                 )}
                 <code>
-                  {bitsLabel(s.bits)} · {billions(total)} total × {s.bits} bits ÷ 8 ≈ {size(weights + host)}
+                  {bitsLabel(s.bits)} · {billions(total)} total × {s.bits} bits ÷ 8 ≈{' '}
+                  {size(weights + host - draftWeights)}
                   <br />
+                  {m.hybrid && (
+                    <>
+                      N-grams +{size(ngram)} in RAM · MTP +{size(draftWeights)} on GPU
+                      <br />
+                    </>
+                  )}
                   {size(weights)} GPU · {size(host)} {s.backing}
                 </code>
                 {!Number.isInteger(s.bits) && (
@@ -524,14 +602,21 @@ export function Inspector({
                 <p>
                   {s.mla
                     ? 'This hypothetical MLA variant uses direct queries, 128 content channels, 64 positional channels and 128 value channels per head. The cache stores a 512-element latent and a 64-element position key per token.'
-                    : 'Each key and value has 128 elements. Every GPU layer stores one pair per KV head for every token.'}
+                    : `Each key and value has ${m.headDim} elements. Each layer with a token cache stores one pair per KV head per token.`}
                 </p>
                 <code>
-                  {cacheElements(s)} values × {gpuLayers} layers × {s.kvBits / 8} bytes = {pretty(kvPerToken)}{' '}
-                  bytes per token
+                  {cacheElements(s)} values × {gpu.kvLayers} layers × {s.kvBits / 8} bytes ={' '}
+                  {pretty(kvPerToken)} bytes per token
                   <br />
                   {pretty(capacity)} slots × {s.batch} sequences → {size(kv)}
                 </code>
+                {m.hybrid && (
+                  <p>
+                    {gpu.linear} linear GPU layers keep {size(gpu.state)} of fixed state across this batch.{' '}
+                    {gpu.kvLayers} GPU layers store token history.
+                    {!s.mla && ' A separate index stores one 128-element FP16 key per four tokens.'}
+                  </p>
+                )}
               </>
             )}
             {part === 'output' && (

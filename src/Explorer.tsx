@@ -300,9 +300,9 @@ function AttentionLab({ s, update, topic }: Props) {
   })
   const variant = settings(type)
   const base = settings('MHA')
-  const ratio = measure(variant).kv / measure(base).kv
+  const ratio = measure(variant).gpu.cache / measure(base).gpu.cache
   function figure(name: string, caption: string, config: Settings): Figure {
-    const amount = measure(config).kv
+    const amount = measure(config).gpu.cache
     return {
       title: name,
       caption,
@@ -320,7 +320,7 @@ function AttentionLab({ s, update, topic }: Props) {
   return (
     <Experiment
       topic={topic}
-      scale={measure({ ...base, context: 32768 }).kv}
+      scale={measure({ ...base, context: 32768 }).gpu.cache}
       apply={() => update(variant, 'attention')}
       controls={
         <>
@@ -361,7 +361,10 @@ function AttentionLab({ s, update, topic }: Props) {
       </p>
       <p>
         Both bars use MHA at 32K as the full scale. Applying this example reserves the full {context / 1024}K
-        context across {s.layers - s.cpu} GPU layers at {s.kvBits} bits and batch size {s.batch}.
+        context across {measure(variant).gpu.kvLayers} GPU attention layers at {s.kvBits} bits and batch size{' '}
+        {s.batch}.
+        {m.hybrid &&
+          ' Both bars include the fixed state of the linear layers. Sparse attention also stores an index.'}
       </p>
       <Scrubber
         label="Trace query head"
@@ -517,9 +520,9 @@ function QuantizationLab({ s, topic, update }: Props) {
   const [scope, setScope] = useState('Model')
   const format = ggufTypes.find((t) => t.name === type)!
   const bpw = format.bytes / 32
-  const { total, layer, ffn } = measure(s)
+  const { total, firstLayer, ffn, m } = measure(s)
   const unit = s.experts ? 'One expert' : 'One FFN'
-  const weights = scope === 'Model' ? total : scope === 'One layer' ? layer : ffn
+  const weights = scope === 'Model' ? total : scope === 'One layer' ? firstLayer : ffn
   const payload = Number(type[1]) * 32
   function figure(bytes: number): Figure {
     const amount = (weights * bytes) / 256 / gib
@@ -547,6 +550,7 @@ function QuantizationLab({ s, topic, update }: Props) {
           <Segments
             label="Weights to measure"
             options={['Model', 'One layer', unit]}
+            display={(v) => (m.hybrid && v === 'One layer' ? 'Layer 1' : v)}
             value={scope}
             onChange={setScope}
           />

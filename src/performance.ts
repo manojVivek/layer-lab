@@ -1,4 +1,4 @@
-import { gib, measure, transfer, type Run, type Settings } from './simulation'
+import { gib, measure, transfer, type Run, type Settings } from './simulation.ts'
 
 export function milliseconds(value: number) {
   if (value >= 1000) return (value / 1000).toFixed(2) + ' s'
@@ -9,16 +9,19 @@ export function milliseconds(value: number) {
 // Device stages run serially. Within each stage arithmetic can overlap memory reads.
 export function estimate(s: Settings, run: Run) {
   const layout = measure(s)
-  const { gpuLayers, activeLayer, embed, kvPerToken, capacity, m, device, weights } = layout
+  const { gpu, cpu, embed, capacity, m, device, weights, ngram, historyBudget } = layout
   const streaming = s.backing === 'SSD'
-  const coldWeights = weights + (streaming ? 0 : layout.host)
+  const coldWeights = weights + ngram + (streaming ? 0 : layout.host)
   const diskMs = (coldWeights * gib) / (s.disk * 1e6)
-  const cpuWeights = (activeLayer * s.bits) / 8
-  const buffer = Math.max(s.cpu ? cpuWeights : 0, transfer(s, Math.min(s.active, s.experts - s.cache)).bytes)
-  const residentRAM = streaming ? buffer / gib : layout.host
+  const cpuWeights = (cpu.active * s.bits) / 8
+  const buffer = Math.max(
+    s.cpu ? cpuWeights / s.cpu : 0,
+    transfer(s, Math.min(s.active, s.experts - s.cache)).bytes,
+  )
+  const residentRAM = ngram + (streaming ? buffer / gib : layout.host)
   let streamingMs = 0
   const uploadMs = (weights * gib) / (s.link * 1e6)
-  const cpuCache = (layout.kv * s.cpu) / gpuLayers
+  const cpuCache = cpu.cache
   const crossings = s.cards - 1 + (s.cpu ? 1 : 0) + (s.cards > 1 || s.cpu ? 1 : 0)
   const handoffBytes = s.width * 2 * s.batch
   const bandwidth = device.bandwidth * 0.7
@@ -33,21 +36,27 @@ export function estimate(s: Settings, run: Run) {
     ttft = 0
 
   function forward(positions: number, history: number) {
-    if (streaming) streamingMs += (s.cpu * cpuWeights) / (s.disk * 1e6)
+    if (streaming) streamingMs += cpuWeights / (s.disk * 1e6)
     const tokens = positions * s.batch
     const historyLength = Math.min(capacity, history + (positions + 1) / 2)
-    const attentionOps = 2 * m.heads * (s.mla ? 320 : 256) * historyLength
-    const layerOps = tokens * (2 * activeLayer + attentionOps)
-    // Each batch shares the same illustrative route. Weights stream once per forward pass.
-    const layerBytes = (activeLayer * s.bits) / 8 + (kvPerToken / gpuLayers) * historyLength * s.batch
-    const gpuBytes = layerBytes * gpuLayers + (embed * s.bits) / 8
-    const gpuMath = (layerOps * gpuLayers + 2 * embed * s.batch) / (s.compute * 1e9)
+    const attended = Math.min(historyLength, historyBudget)
+    const attentionOps = 2 * m.heads * (s.mla ? 320 : 2 * m.headDim) * attended
+    // Each batch shares one illustrative route. Sparse layers scan the index
+    // but read only the selected KV blocks. Linear layers read a fixed state.
+    const ops = (section: typeof gpu) =>
+      tokens * (2 * section.active + section.kvLayers * attentionOps + section.linear * 4 * 32 * 128 * 128)
+    const bytes = (section: typeof gpu) =>
+      (section.active * s.bits) / 8 +
+      section.kvPerToken * attended * s.batch +
+      (section.state + (section.index * historyLength) / capacity) * gib
+    const gpuBytes = bytes(gpu) + (embed * s.bits) / 8
+    const gpuMath = (ops(gpu) + 2 * embed * s.batch) / (s.compute * 1e9)
     const gpuReads = gpuBytes / (bandwidth * 1e6)
     computeMs += gpuMath
     memoryMs += gpuReads
     bytesRead += gpuBytes
     gpuMs += Math.max(gpuMath, gpuReads)
-    cpuMs += s.cpu * Math.max(layerOps / (cpuCompute * 1e9), layerBytes / (s.ram * 1e6))
+    cpuMs += Math.max(ops(cpu) / (cpuCompute * 1e9), bytes(cpu) / (s.ram * 1e6))
     handoffMs += crossings * (0.01 + (handoffBytes * positions) / (s.link * 1e6))
   }
 

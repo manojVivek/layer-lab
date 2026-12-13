@@ -170,6 +170,12 @@ function Method({ report }: { report: Report }) {
         Each pass has {crossings} device crossings. Each sends {handoffBytes.toLocaleString('en-US')} bytes
         per position for this batch, plus an assumed 10 µs of latency. The cache stays beside its layer.
       </p>
+      {layout.m.hybrid && (
+        <p>
+          The Qwen4 n-gram table uses {size(layout.ngram)} of RAM at the selected precision. Every fourth
+          layer uses a token cache. The others update a fixed-size state.
+        </p>
+      )}
       <h3>Timing model</h3>
       <p>
         The slower of arithmetic and memory reads determines each stage’s time. GPU reads use 70% of{' '}
@@ -301,7 +307,7 @@ export function Hardware({
             <button className={'host' + (diskActive ? ' busy' : '')} onClick={() => open('settings')}>
               <Board type="ssd" />
               <span>
-                SSD<small>{size(weights + host)}</small>
+                SSD<small>{size(weights + host + layout.ngram)}</small>
               </span>
             </button>
             <div className={'link' + (diskActive ? ' busy' : '')}>

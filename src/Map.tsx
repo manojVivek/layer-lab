@@ -148,7 +148,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
   }
 
   const depth = 6 + s.bits * 0.85
-  const rows = 8
+  const rows = s.experts === 256 ? 16 : 8
   const columns = s.experts / rows
   function expertPosition(id: number) {
     const row = Math.floor(id / columns)
@@ -223,7 +223,13 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
             x={20}
             y={outputY + 38}
             label={level ? 'Output head' : 'Next piece'}
-            sub={level === 0 ? 'Make a guess' : level === 3 ? 'W · 151936 × ' + s.width : 'Logits → token'}
+            sub={
+              level === 0
+                ? 'Make a guess'
+                : level === 3
+                  ? 'W · ' + m.vocab + ' × ' + s.width
+                  : 'Logits → token'
+            }
             tx={222}
             ty={outputY + 25}
             selected={part === 'output'}
@@ -381,7 +387,15 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
                 w={d}
                 h={radius / 16 - 1.45}
                 depth={depth + 14}
-                colors={!s.mla && Math.floor((i * Math.min(8, s.groups)) / 8) % 2 ? lilac : violet}
+                colors={
+                  m.hybrid
+                    ? i % 4 === 3
+                      ? mint
+                      : lilac
+                    : !s.mla && Math.floor((i * Math.min(8, s.groups)) / 8) % 2
+                      ? lilac
+                      : violet
+                }
                 lines={m.heads / 8}
               />
             )
@@ -391,8 +405,16 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
             y={219}
             tx={208}
             ty={208}
-            label={level === 0 ? 'Look back' : s.mla ? 'MLA' : 'Attention'}
-            sub={level === 0 ? 'Find clues' : m.heads + (s.mla ? ' heads' : ' Q · ' + s.groups + ' KV')}
+            label={level === 0 ? 'Look back' : m.hybrid ? 'Hybrid attention' : s.mla ? 'MLA' : 'Attention'}
+            sub={
+              level === 0
+                ? 'Find clues'
+                : m.hybrid
+                  ? s.mla
+                    ? '3 linear · 1 MLA'
+                    : '3 linear · 1 sparse'
+                  : m.heads + (s.mla ? ' heads' : ' Q · ' + s.groups + ' KV')
+            }
             selected={part === 'attention'}
           />
         </>,
@@ -412,7 +434,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
               level === 0
                 ? 'Piece → numbers'
                 : level >= 2
-                  ? '151936 × ' + s.width
+                  ? m.vocab + ' × ' + s.width
                   : s.width.toLocaleString('en-US') + ' dim'
             }
             selected={part === 'embedding'}
@@ -506,7 +528,19 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
 }
 
 export function MemoryMap({ s, part, select, frame }: MapProps) {
-  const { used, parts, totalMemory, exceeds, largest, host, kvPerToken, capacity: slotsReserved } = measure(s)
+  const {
+    used,
+    parts,
+    totalMemory,
+    exceeds,
+    largest,
+    host,
+    ngram,
+    gpu,
+    kv,
+    kvPerToken,
+    capacity: slotsReserved,
+  } = measure(s)
   const capacity = Math.max(used, totalMemory)
   const level = useLevel()
   const count = [60, 320, 512, 1024][level]
@@ -563,7 +597,7 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
       <p>
         KV cache in use ·{' '}
         {size(((frame?.committed ?? Math.min(s.prefix, slotsReserved)) * kvPerToken * s.batch) / 2 ** 30)} of{' '}
-        {size(parts[1].value)} reserved
+        {size(kv)} reserved
       </p>
       <div className="fill">
         <span
@@ -572,6 +606,11 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
           }}
         />
       </div>
+      {!!ngram && (
+        <p>
+          {size(gpu.state)} fixed state · {size(gpu.index)} sparse index · {size(ngram)} n-gram table in RAM
+        </p>
+      )}
       <p>
         {s.backing} · {size(host)} of weights offloaded
       </p>

@@ -112,9 +112,16 @@ function Guide({ close }: { close: () => void }) {
         </p>
         <h3>How the simulation works</h3>
         <p>
-          Architecture presets use Qwen3 specifications. The simulator estimates packed weights, reserved KV
+          Presets use Qwen3 and Qwen4 text architectures. The simulator estimates packed weights, reserved KV
           capacity, temporary activations and runtime overhead in GiB. GGUF estimates include block metadata.
           Other formats use ideal bit packing. Engines may add padding and extra buffers.
+        </p>
+        <p>
+          Qwen4 repeats three Gated DeltaNet layers and one sparse attention layer. Linear layers keep FP32
+          state and FP16 convolution history. Sparse layers retain token history and use a small index to
+          select up to 2,048 tokens. The 35B estimate covers the text backbone. We place the separate 20B
+          n-gram table in RAM and add about 2B weights to GPU 1 when MTP is on, all at the chosen precision.
+          Vision weights are excluded. Flow uses the same simplified attention lesson for all presets.
         </p>
         <p>
           The PCIe estimate divides packed expert bytes by the selected effective bandwidth. It tracks one
@@ -145,6 +152,16 @@ function Guide({ close }: { close: () => void }) {
           </a>
           <a href="https://huggingface.co/Qwen/Qwen3-1.7B" target="_blank" rel="noreferrer">
             1.7B ↗
+          </a>
+          <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B" target="_blank" rel="noreferrer">
+            Qwen4 ↗
+          </a>
+          <a
+            href="https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5060-family/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            RTX 5060 Ti ↗
           </a>
           <a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noreferrer">
             MTP ↗

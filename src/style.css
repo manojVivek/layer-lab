@@ -694,6 +694,20 @@ input[type='range']::-moz-range-thumb {
   border-radius: 3px;
   aspect-ratio: 1;
 }
+.expert-grid[data-count="256"] {
+  grid-template-columns: repeat(32, 1fr);
+  gap: 2px;
+}
+.hybrid-layers i {
+  background: #afa3fa;
+}
+.hybrid-layers i:nth-child(4n) {
+  background: #64cdb0;
+}
+.hybrid-layers i[aria-current="true"] {
+  outline: 2px solid #ef6520;
+  outline-offset: 1px;
+}
 .expert-grid i.absent {
   background: #fff;
   border: 1px dashed #c6c7d0;
@@ -1012,6 +1026,7 @@ dialog::backdrop,
 }
 .sources {
   display: flex;
+  flex-wrap: wrap;
   gap: 15px;
   font-size: 13px;
 }
