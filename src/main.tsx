@@ -27,6 +27,8 @@ import {
   Check,
   MousePointer2,
 } from 'lucide-react'
+import { checkpoints } from './checkpoints'
+import { Weights } from './Weights'
 import { Hardware } from './Hardware'
 import { estimate, milliseconds } from './performance'
 import { Flow } from './Flow'
@@ -34,7 +36,11 @@ import { Drafts } from './TokenCharts'
 import {
   initial,
   bankLesson,
-  bitsLabel,
+  formatName,
+  configure,
+  models,
+  devices,
+  preset,
   trace,
   lessons,
   type Part,
@@ -110,18 +116,26 @@ function Guide({ close }: { close: () => void }) {
           each device. Select a GPU to jump to its first layer. Configure changes the bandwidth and compute
           assumptions.
         </p>
+        <h3>Compare real downloads</h3>
+        <p>
+          Choose Qwen4, pick an Unsloth variant and open Memory → Weights. Select a component to follow it
+          from parameter count through compression to memory. Compare lets you change the variant and hardware
+          independently. Named variants use measured tensor sizes, with layer and expert sizes averaged within
+          groups. Changing geometry switches to a custom estimate. The M4 Max models 64 GiB shared by CPU and
+          GPU. Leave space for macOS. SSD lookup latency and OS page caching are omitted.
+        </p>
         <h3>How the simulation works</h3>
         <p>
           Presets use Qwen3 and Qwen4 text architectures. The simulator estimates packed weights, reserved KV
           capacity, temporary activations and runtime overhead in GiB. GGUF estimates include block metadata.
-          Other formats use ideal bit packing. Engines may add padding and extra buffers.
+          Custom integer formats use ideal bit packing. Engines may add padding and extra buffers.
         </p>
         <p>
           Qwen4 repeats three Gated DeltaNet layers and one sparse attention layer. Linear layers keep FP32
           state and FP16 convolution history. Sparse layers retain token history and use a small index to
-          select up to 2,048 tokens. The 35B estimate covers the text backbone. We place the separate 20B
-          n-gram table in RAM and add about 2B weights to GPU 1 when MTP is on, all at the chosen precision.
-          Vision weights are excluded. Flow uses the same simplified attention lesson for all presets.
+          select up to 2,048 tokens. The 35B estimate covers the text backbone. We place the separate 20.48B
+          n-gram table in memory or on SSD. MTP loads a separate 0.86B draft layer. Vision weights are
+          excluded. Flow uses the same simplified attention lesson for all presets.
         </p>
         <p>
           The PCIe estimate divides packed expert bytes by the selected effective bandwidth. It tracks one
@@ -163,6 +177,12 @@ function Guide({ close }: { close: () => void }) {
           >
             RTX 5060 Ti ↗
           </a>
+          <a href="https://support.apple.com/en-us/121553" target="_blank" rel="noreferrer">
+            M4 Max ↗
+          </a>
+          <a href="https://unsloth.ai/docs/models/qwen4" target="_blank" rel="noreferrer">
+            Unsloth ↗
+          </a>
           <a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noreferrer">
             MTP ↗
           </a>
@@ -186,7 +206,7 @@ function Comparison({
   const [variant, setVariant] = useState(s)
   const [part, setPart] = useState<Part>('experts')
   const [step, setStep] = useState(0)
-  const [memory, setMemory] = useState(false)
+  const [comparison, setComparison] = useState(models[s.model].hybrid ? 'Weights' : 'Model')
   const runs = useMemo(() => [trace(s, lesson), trace(variant, lesson)], [s, variant, lesson])
   const max = Math.max(...runs.map((run) => run.frames.length))
   return (
@@ -199,22 +219,28 @@ function Comparison({
             compact
             s={variant}
             update={(change, id) => {
-              setVariant({ ...variant, ...change })
+              setVariant(configure(variant, change))
               setStep(0)
               setPart(id)
             }}
           />
         </div>
         <div className="compare-body">
-          <div className="tabs">
-            <button aria-pressed={!memory} onClick={() => setMemory(false)}>
-              Model
-            </button>
-            <button aria-pressed={memory} onClick={() => setMemory(true)}>
-              Memory
-            </button>
+          <div className="compare-tabs">
+            <div className="tabs">
+              {['Model', 'Weights', 'Memory'].map((tab) => (
+                <button key={tab} aria-pressed={comparison === tab} onClick={() => setComparison(tab)}>
+                  {tab}
+                </button>
+              ))}
+            </div>
+            {comparison === 'Weights' && (
+              <button className="primary" onClick={() => apply(variant)}>
+                Use variant
+              </button>
+            )}
           </div>
-          <div className="twins">
+          <div className={'twins' + (comparison === 'Weights' ? ' with-weights' : '')}>
             {[s, variant].map((value, i) => {
               const run = runs[i]
               const report = estimate(value, run)
@@ -225,61 +251,75 @@ function Comparison({
                 <div key={i}>
                   <h3>{i ? 'Variant' : 'Reference'}</h3>
                   <small>
-                    {calc.m.name} · {bitsLabel(value.bits)} · {value.cards} × {calc.device.name}
+                    {calc.m.name} · {formatName(value)} · {value.cards} × {calc.device.name}
                   </small>
-                  {memory ? <MemoryMap {...props} /> : <ModelMap {...props} />}
-                  <b>
-                    {size(calc.used)} · {billions(calc.active)} active
-                  </b>
-                  <p>
-                    {frame?.action ?? 'Ready'} · {transfer(value, frame?.copied ?? 0).ms.toFixed(2)} ms PCIe
-                    est.
-                  </p>
-                  <p>
-                    {calc.exceeds
-                      ? 'Over VRAM capacity'
-                      : milliseconds(report.ttft) +
-                        ' first token · ' +
-                        report.rate.toFixed(1) +
-                        ' tok/s · ' +
-                        size(calc.largest.peak) +
-                        ' peak'}
-                  </p>
-                  <div className="compare-text">{run.words.slice(0, frame?.offset ?? 0).join(' ')}</div>
+                  {comparison === 'Weights' ? (
+                    <Weights key={value.model} s={value} />
+                  ) : comparison === 'Memory' ? (
+                    <MemoryMap {...props} compact />
+                  ) : (
+                    <ModelMap {...props} />
+                  )}
+                  {comparison !== 'Weights' && (
+                    <>
+                      <b>
+                        {size(calc.used)} · {billions(calc.active)} active
+                      </b>
+                      <p>
+                        {frame?.action ?? 'Ready'} ·{' '}
+                        {calc.unified
+                          ? 'Unified memory'
+                          : transfer(value, frame?.copied ?? 0).ms.toFixed(2) + ' ms PCIe est.'}
+                      </p>
+                      <p>
+                        {calc.exceeds
+                          ? 'Over memory capacity'
+                          : milliseconds(report.ttft) +
+                            ' first token · ' +
+                            report.rate.toFixed(1) +
+                            ' tok/s · ' +
+                            size(calc.largest.peak) +
+                            ' peak'}
+                      </p>
+                      <div className="compare-text">{run.words.slice(0, frame?.offset ?? 0).join(' ')}</div>
+                    </>
+                  )}
                 </div>
               )
             })}
           </div>
-          <div className="row compare-actions">
-            <button
-              className="icon"
-              aria-label="Previous comparison step"
-              disabled={!step}
-              onClick={() => setStep(step - 1)}
-            >
-              <StepBack />
-            </button>
-            <input
-              type="range"
-              min="0"
-              max={max}
-              value={step}
-              aria-label="Comparison step"
-              style={{ backgroundSize: (step / max) * 100 + '% 4px, 100% 4px' }}
-              onChange={(e) => setStep(+e.target.value)}
-            />
-            <button
-              className="icon"
-              aria-label="Next comparison step"
-              disabled={step === max}
-              onClick={() => setStep(step + 1)}
-            >
-              <StepForward />
-            </button>
-            <button className="primary" onClick={() => apply(variant)}>
-              Use variant
-            </button>
-          </div>
+          {comparison !== 'Weights' && (
+            <div className="row compare-actions">
+              <button
+                className="icon"
+                aria-label="Previous comparison step"
+                disabled={!step}
+                onClick={() => setStep(step - 1)}
+              >
+                <StepBack />
+              </button>
+              <input
+                type="range"
+                min="0"
+                max={max}
+                value={step}
+                aria-label="Comparison step"
+                style={{ backgroundSize: (step / max) * 100 + '% 4px, 100% 4px' }}
+                onChange={(e) => setStep(+e.target.value)}
+              />
+              <button
+                className="icon"
+                aria-label="Next comparison step"
+                disabled={step === max}
+                onClick={() => setStep(step + 1)}
+              >
+                <StepForward />
+              </button>
+              <button className="primary" onClick={() => apply(variant)}>
+                Use variant
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </Dialog>
@@ -490,10 +530,23 @@ function App() {
     return () => window.removeEventListener('hashchange', sync)
   }, [])
 
-  const [s, setSettings] = useState(initial)
-  const [part, setPart] = useState<Part>('experts')
+  const [s, setSettings] = useState(() => {
+    const query = new URLSearchParams(location.search)
+    const file = checkpoints.find((c) => c.name === query.get('variant'))
+    const gpu = devices.findIndex((d) => d.name === query.get('hardware'))
+    const base = file
+      ? preset(
+          initial,
+          models.findIndex((m) => m.hybrid),
+        )
+      : initial
+    return configure(base, { variant: file?.name ?? '', gpu: gpu < 0 ? initial.gpu : gpu })
+  })
+  const [part, setPart] = useState<Part>(s.variant ? 'memory' : 'experts')
   const [manualPart, setManualPart] = useState<Part>()
-  const [view, setView] = useState<View>(['#flow', '#attention'].includes(location.hash) ? 'flow' : 'model')
+  const [view, setView] = useState<View>(
+    ['#flow', '#attention'].includes(location.hash) ? 'flow' : s.variant ? 'memory' : 'model',
+  )
   const [expanded, setExpanded] = useState(false)
   const [layer, setLayer] = useState(1)
   const [hoverExpert, onHoverExpert] = useState<number>()
@@ -563,7 +616,7 @@ function App() {
     setPlaying(!playing)
   }
   const update: Update = (change, id) => {
-    const next = { ...s, ...change }
+    const next = configure(s, change)
     onHoverExpert(undefined)
     setSettings(next)
     if (frame && view === 'flow' && !system) {
@@ -579,6 +632,7 @@ function App() {
     setPart(id)
     setLayer(change.model !== undefined ? 1 : Math.min(layer, next.layers))
     if (view === 'hardware' || (view === 'flow' && !system)) return
+    if (view === 'memory' && next.model === s.model && change.model === undefined) return
     if (id === 'memory' || id === 'activation' || id === 'runtime') setView('memory')
     else if (view !== 'flow') setView('model')
   }
@@ -793,7 +847,7 @@ function App() {
           apply={(settings) => {
             update(settings, 'experts')
             seek(0)
-            setView('model')
+            setView(settings.variant ? 'memory' : 'model')
             setPanel('')
           }}
         />

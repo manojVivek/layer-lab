@@ -20,7 +20,8 @@ import {
   route,
   transfer,
   indices,
-  bitsLabel,
+  formatName,
+  expertBits,
   cacheElements,
   thinking,
   type Part,
@@ -29,17 +30,17 @@ import { Probabilities, Drafts } from './TokenCharts'
 import type { MapProps } from './Map'
 
 export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, 'select'>) {
-  const { device, used, parts, host, ngram, totalMemory, largest, exceeds: over } = measure(s)
+  const { device, used, parts, host, ngram, unified, totalMemory, largest, exceeds: over } = measure(s)
   return (
     <section className="gpu">
       <h2>
-        <CircuitBoard /> GPU memory {s.cards > 1 ? `× ${s.cards}` : ''}
+        <CircuitBoard /> {unified ? 'Unified memory' : 'GPU memory'} {s.cards > 1 ? `× ${s.cards}` : ''}
       </h2>
       <div className="select-wrap">
         <select value={s.gpu} aria-label="GPU" onChange={(e) => update({ gpu: +e.target.value }, 'memory')}>
           {devices.map((d, i) => (
             <option key={d.name} value={i}>
-              NVIDIA {d.name} · {d.memory} GiB
+              {d.unified ? 'Apple' : 'NVIDIA'} {d.name} · {d.memory} GiB
             </option>
           ))}
         </select>
@@ -70,7 +71,11 @@ export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, '
           </button>
         ))}
       </div>
-      {!!ngram && <small>N-gram table · {size(ngram)} in RAM</small>}
+      {!!ngram && (
+        <small>
+          N-gram table · {size(ngram)} {s.tableOnDisk ? 'on SSD' : unified ? 'included above' : 'in RAM'}
+        </small>
+      )}
       {host > 0.0001 && (
         <small>
           {size(host)} offloaded to {s.backing}
@@ -78,8 +83,9 @@ export function GpuStats({ s, update, select }: ControlsProps & Pick<MapProps, '
       )}
       {over && (
         <div className="warning">
-          <TriangleAlert size={17} /> GPU {largest.id + 1} needs {size(largest.peak - device.memory)} more.
-          Try offloading or a larger GPU.
+          <TriangleAlert size={17} /> {unified ? 'Shared memory' : 'GPU ' + (largest.id + 1)} needs{' '}
+          {size(largest.peak - device.memory)} more.{' '}
+          {unified ? 'Try a smaller variant.' : 'Try offloading or a larger GPU.'}
         </div>
       )}
     </section>
@@ -118,6 +124,9 @@ export function Inspector({
     gpuLayers,
     ffn,
     gpu,
+    file,
+    unified,
+    tableRAM,
     draftWeights,
     ngram,
   } = measure(s)
@@ -125,7 +134,12 @@ export function Inspector({
   const moe = s.experts > 0
   const linear = m.hybrid && layer % 4 !== 0
   const tokenLayer = s.mla ? 'MLA' : 'Sparse'
-  const title = part === 'experts' && !moe ? 'Feed-forward network' : names[part]
+  const title =
+    part === 'bus' && unified
+      ? 'Unified memory'
+      : part === 'experts' && !moe
+        ? 'Feed-forward network'
+        : names[part]
   const filled = frame?.committed ?? Math.min(capacity, s.prefix)
   const offset = frame?.offset ?? 0
   const cost = transfer(s, misses.length)
@@ -196,7 +210,7 @@ export function Inspector({
     embedding: [
       'Each token ID selects a row of learned numbers. This vector is the starting point for the first layer.',
       pretty(s.width) + ' values',
-      bitsLabel(s.bits),
+      formatName(s),
     ],
     stack: [
       m.hybrid
@@ -224,27 +238,37 @@ export function Inspector({
       s.effort,
       thinking(s) + ' extra tokens',
     ],
-    bus: [
-      layer > gpuLayers
-        ? 'This layer runs on the CPU and reads its weights from ' + s.backing + '.'
-        : !moe
-          ? 'Dense layers use a fixed set of weights. This example counts only expert transfers.'
-          : !misses.length
-            ? 'Every selected expert is already on the GPU. This layer can compute immediately.'
-            : 'The GPU needs ' +
-              misses.length +
-              ' expert networks through RAM. Each incoming network replaces the least recently used idle expert.',
-      cost.volume,
-      cost.ms.toFixed(2) + ' ms est.',
-    ],
+    bus: unified
+      ? [
+          'The CPU and GPU share a single pool of memory. Weights load once from SSD.',
+          'Shared pool',
+          'No PCIe copy',
+        ]
+      : [
+          layer > gpuLayers
+            ? 'This layer runs on the CPU and reads its weights from ' + s.backing + '.'
+            : !moe
+              ? 'Dense layers use a fixed set of weights. This example counts only expert transfers.'
+              : !misses.length
+                ? 'Every selected expert is already on the GPU. This layer can compute immediately.'
+                : 'The GPU needs ' +
+                  misses.length +
+                  ' expert networks through RAM. Each incoming network replaces the least recently used idle expert.',
+          cost.volume,
+          cost.ms.toFixed(2) + ' ms est.',
+        ],
     memory: [
-      'All stored parameters take space, including inactive experts. At ' +
-        s.bits +
-        ' bits, a billion weights need ' +
-        size((1e9 * s.bits) / 8 / 2 ** 30) +
-        '.',
+      file
+        ? 'This variant stores different components at different precisions. Routed experts average ' +
+          expertBits(s).toFixed(2) +
+          ' bits per weight including packing overhead.'
+        : 'All stored parameters take space, including inactive experts. At ' +
+          s.bits +
+          ' bits, a billion weights need ' +
+          size((1e9 * s.bits) / 8 / 2 ** 30) +
+          '.',
       billions(total) + ' total',
-      size(weights) + ' GPU',
+      size(weights + (unified ? tableRAM : 0)) + (unified ? ' shared' : ' GPU'),
     ],
     activation: [
       'Temporary vectors hold intermediate results. Flash Attention processes small tiles, avoiding a full attention score matrix in GPU memory.',
@@ -272,7 +296,9 @@ export function Inspector({
     output: 'These bars show the chances of different next pieces. A taller bar means a better chance.',
     mtp: 'Guess several pieces at once, then check which ones fit.',
     reasoning: 'Spend extra turns working before showing the answer.',
-    bus: 'If a helper is missing, copy its numbers into the GPU before it starts.',
+    bus: unified
+      ? 'Both processors can use the same numbers.'
+      : 'If a helper is missing, copy its numbers into the GPU before it starts.',
     memory: 'The model keeps what it learned in these numbers. Using fewer bits for each one saves space.',
     activation: 'Temporary space holds the patterns while the model works.',
     runtime: 'The program needs a little room to run too.',
@@ -454,7 +480,7 @@ export function Inspector({
           </div>
         )
       case 'memory':
-        return grid(64, (64 * s.bits) / 16, '#aea0f9')
+        return grid(64, (64 * expertBits(s)) / 16, '#aea0f9')
       case 'activation':
         return grid(64, s.flash ? 12 : 64, '#ffad70')
       case 'embedding':
@@ -520,7 +546,8 @@ export function Inspector({
             {part === 'bus' && (
               <>
                 <code>
-                  {misses.length} experts × {pretty(ffn)} weights × {s.bits} bits ÷ 8 = {cost.volume}
+                  {misses.length} experts × {pretty(ffn)} weights × {+expertBits(s).toFixed(2)} bits ÷ 8 ={' '}
+                  {cost.volume}
                   <br />
                   At {s.link} GB/s → {cost.ms.toFixed(3)} ms
                 </code>
@@ -573,18 +600,21 @@ export function Inspector({
                   </p>
                 )}
                 <code>
-                  {bitsLabel(s.bits)} · {billions(total)} total × {s.bits} bits ÷ 8 ≈{' '}
+                  {formatName(s)} · {billions(total)} core {file ? '→' : '× ' + s.bits + ' bits ÷ 8 ≈'}{' '}
                   {size(weights + host - draftWeights)}
                   <br />
                   {m.hybrid && (
                     <>
-                      N-grams +{size(ngram)} in RAM · MTP +{size(draftWeights)} on GPU
+                      N-grams +{size(ngram)} {s.tableOnDisk ? 'on SSD' : unified ? 'shared' : 'in RAM'} · MTP
+                      +{size(draftWeights)}
                       <br />
                     </>
                   )}
-                  {size(weights)} GPU · {size(host)} {s.backing}
+                  {unified
+                    ? size(weights + tableRAM) + ' shared weights'
+                    : size(weights) + ' GPU · ' + size(host) + ' ' + s.backing}
                 </code>
-                {!Number.isInteger(s.bits) && (
+                {!file && !Number.isInteger(s.bits) && (
                   <p>
                     The GGUF estimate applies a single tensor type across the model, including block metadata.
                     Actual files can mix types and include padding and tokenizer data.

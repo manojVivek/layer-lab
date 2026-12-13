@@ -9,18 +9,19 @@ export function milliseconds(value: number) {
 // Device stages run serially. Within each stage arithmetic can overlap memory reads.
 export function estimate(s: Settings, run: Run) {
   const layout = measure(s)
-  const { gpu, cpu, embed, capacity, m, device, weights, ngram, historyBudget } = layout
+  const { gpu, cpu, embed, capacity, m, device, weights, tableRAM, historyBudget, unified, headBytes } =
+    layout
   const streaming = s.backing === 'SSD'
-  const coldWeights = weights + ngram + (streaming ? 0 : layout.host)
+  const coldWeights = weights + tableRAM + (streaming ? 0 : layout.host)
   const diskMs = (coldWeights * gib) / (s.disk * 1e6)
-  const cpuWeights = (cpu.active * s.bits) / 8
+  const cpuWeights = cpu.activeBytes
   const buffer = Math.max(
     s.cpu ? cpuWeights / s.cpu : 0,
     transfer(s, Math.min(s.active, s.experts - s.cache)).bytes,
   )
-  const residentRAM = ngram + (streaming ? buffer / gib : layout.host)
+  const residentRAM = tableRAM + (streaming ? buffer / gib : layout.host)
   let streamingMs = 0
-  const uploadMs = (weights * gib) / (s.link * 1e6)
+  const uploadMs = unified ? 0 : (weights * gib) / (s.link * 1e6)
   const cpuCache = cpu.cache
   const crossings = s.cards - 1 + (s.cpu ? 1 : 0) + (s.cards > 1 || s.cpu ? 1 : 0)
   const handoffBytes = s.width * 2 * s.batch
@@ -46,10 +47,10 @@ export function estimate(s: Settings, run: Run) {
     const ops = (section: typeof gpu) =>
       tokens * (2 * section.active + section.kvLayers * attentionOps + section.linear * 4 * 32 * 128 * 128)
     const bytes = (section: typeof gpu) =>
-      (section.active * s.bits) / 8 +
+      section.activeBytes +
       section.kvPerToken * attended * s.batch +
       (section.state + (section.index * historyLength) / capacity) * gib
-    const gpuBytes = bytes(gpu) + (embed * s.bits) / 8
+    const gpuBytes = bytes(gpu) + headBytes
     const gpuMath = (ops(gpu) + 2 * embed * s.batch) / (s.compute * 1e9)
     const gpuReads = gpuBytes / (bandwidth * 1e6)
     computeMs += gpuMath
@@ -87,7 +88,9 @@ export function estimate(s: Settings, run: Run) {
       ? 'SSD reads'
       : dominant.name === 'GPU'
         ? memoryMs >= computeMs
-          ? 'VRAM bandwidth'
+          ? unified
+            ? 'Unified bandwidth'
+            : 'VRAM bandwidth'
           : 'GPU compute'
         : dominant.name === 'Experts'
           ? 'Expert transfers'

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import {
+  devices,
   distribution,
   indices,
   measure,
@@ -196,13 +197,41 @@ function Router({ s, layer, frame, lit }: Pick<MapProps, 's' | 'frame' | 'layer'
           ? 'CPU experts'
           : misses.length
             ? count - misses.length + ' hits · ' + misses.length + ' misses'
-            : 'All selected weights in VRAM'}
+            : devices[s.gpu].unified
+              ? 'All experts share one pool'
+              : 'All selected weights in VRAM'}
       </small>
     </>
   )
 }
 
 function Bus({ s, frame, layer }: Pick<MapProps, 's' | 'frame' | 'layer'>) {
+  if (devices[s.gpu].unified)
+    return (
+      <>
+        <div className="row">
+          <h3>
+            <MemoryStick /> Unified memory
+          </h3>
+          <small>{devices[s.gpu].bandwidth} GB/s</small>
+        </div>
+        <div className="bus">
+          <span>
+            <Cpu />
+            CPU
+          </span>
+          <div>
+            Shared weights
+            <div className="wire" />
+          </div>
+          <span>
+            <Cpu />
+            GPU
+          </span>
+        </div>
+        <small>Both processors can read the same weights.</small>
+      </>
+    )
   const cpu = layer > s.layers - s.cpu
   const { misses, evicted, pending } = route(s, frame, layer)
   const fetching = frame?.stage === 'fetch'
@@ -300,7 +329,9 @@ function Result({ s, frame, run, lesson }: { s: Settings; frame?: Frame; run: Ru
           ))}
         </div>
         <small>
-          {cost.volume} via PCIe · {cost.ms.toFixed(2)} ms estimated transfer
+          {devices[s.gpu].unified
+            ? 'Weights in shared memory'
+            : cost.volume + ' via PCIe · ' + cost.ms.toFixed(2) + ' ms estimated transfer'}
         </small>
       </>
     )

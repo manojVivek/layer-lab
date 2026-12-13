@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { Probabilities } from './TokenCharts'
 import {
+  checkpoint,
   models,
   devices,
   preset,
@@ -28,6 +29,8 @@ import {
   lessons,
   billions,
 } from './simulation'
+
+import { checkpoints, downloadSize } from './checkpoints'
 
 export type Update = (change: Partial<Settings>, part: Part) => void
 export interface ControlsProps {
@@ -230,6 +233,75 @@ function ModelSelect({ s, update }: ControlsProps) {
   )
 }
 
+export function DeviceSelect({ s, update, advanced = false }: ControlsProps & { advanced?: boolean }) {
+  return (
+    <div className="select-wrap">
+      <select
+        aria-label={advanced ? 'GPU model' : 'Hardware preset'}
+        value={s.gpu}
+        onChange={(e) => update({ gpu: +e.target.value }, 'memory')}
+      >
+        {devices.map((d, i) => (
+          <option key={d.name} value={i}>
+            {d.name} · {d.memory} GiB{d.unified ? ' shared' : ''}
+            {advanced ? ' · ' + d.bandwidth + ' GB/s' : ''}
+          </option>
+        ))}
+      </select>
+      <ChevronDown />
+    </div>
+  )
+}
+
+function VariantSelect({ s, update }: ControlsProps) {
+  const file = checkpoint(s)
+  const hybrid = models[s.model].hybrid
+  return (
+    <div className="field">
+      <span className="label">Variant</span>
+      <div className="select-wrap">
+        <select
+          aria-label="Variant"
+          value={file?.name ?? 'custom'}
+          onChange={(e) => {
+            const v = e.target.value
+            if (v === 'custom') update({ variant: '' }, 'memory')
+            else if (v.startsWith('bits-')) update({ variant: '', bits: +v.slice(5) }, 'memory')
+            else update({ variant: v }, 'memory')
+          }}
+        >
+          <option value="custom">Custom · {bitsLabel(s.bits)}</option>
+          {hybrid && (
+            <optgroup label="Unsloth · Qwen4">
+              {checkpoints.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name} · {downloadSize(c.download)}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          <optgroup label="Uniform GGUF estimates">
+            {ggufTypes.map((t) => (
+              <option key={t.name} value={'bits-' + t.bytes / 32}>
+                {t.name}
+              </option>
+            ))}
+          </optgroup>
+        </select>
+        <ChevronDown />
+      </div>
+      {file && (
+        <small className="variant-source">
+          {file.vision ? 'MLX · Apple silicon' : 'GGUF · mixed precision'}{' '}
+          <a target="_blank" rel="noreferrer" href={file.url}>
+            Files ↗
+          </a>
+        </small>
+      )}
+    </div>
+  )
+}
+
 export function Cards({ s, update }: ControlsProps) {
   return (
     <Segments
@@ -244,34 +316,25 @@ export function Cards({ s, update }: ControlsProps) {
 export function MachineSettings({ s, update }: ControlsProps) {
   return (
     <>
-      <div className="select-wrap">
-        <select
-          aria-label="GPU model"
-          value={s.gpu}
-          onChange={(e) => update({ gpu: +e.target.value }, 'memory')}
-        >
-          {devices.map((d, i) => (
-            <option key={d.name} value={i}>
-              {d.name} · {d.memory} GiB · {d.bandwidth} GB/s
-            </option>
-          ))}
-        </select>
-        <ChevronDown />
-      </div>
-      <Cards s={s} update={update} />
-      <Slider
-        label="Layers on CPU"
-        min={0}
-        max={s.layers - s.cards}
-        value={s.cpu}
-        onChange={(cpu) => update({ cpu }, 'stack')}
-      />
-      <Segments
-        label="Offloaded weights"
-        options={['RAM', 'SSD']}
-        value={s.backing}
-        onChange={(backing) => update({ backing }, 'memory')}
-      />
+      <DeviceSelect s={s} update={update} advanced />
+      {!devices[s.gpu].unified && (
+        <>
+          <Cards s={s} update={update} />
+          <Slider
+            label="Layers on CPU"
+            min={0}
+            max={s.layers - s.cards}
+            value={s.cpu}
+            onChange={(cpu) => update({ cpu }, 'stack')}
+          />
+          <Segments
+            label="Offloaded weights"
+            options={['RAM', 'SSD']}
+            value={s.backing}
+            onChange={(backing) => update({ backing }, 'memory')}
+          />
+        </>
+      )}
       <Segments
         label="SSD read speed"
         value={s.disk}
@@ -279,20 +342,24 @@ export function MachineSettings({ s, update }: ControlsProps) {
         display={(v) => v + ' GB/s'}
         onChange={(disk) => update({ disk }, 'memory')}
       />
-      <Segments
-        label="RAM bandwidth"
-        value={s.ram}
-        options={[30, 60, 120, 240]}
-        display={(v) => v + ' GB/s'}
-        onChange={(ram) => update({ ram }, 'memory')}
-      />
-      <Segments
-        label="Effective PCIe bandwidth"
-        value={s.link}
-        options={[8, 16, 24, 48]}
-        display={(v) => v + ' GB/s'}
-        onChange={(link) => update({ link }, 'bus')}
-      />
+      {!devices[s.gpu].unified && (
+        <>
+          <Segments
+            label="RAM bandwidth"
+            value={s.ram}
+            options={[30, 60, 120, 240]}
+            display={(v) => v + ' GB/s'}
+            onChange={(ram) => update({ ram }, 'memory')}
+          />
+          <Segments
+            label="Effective PCIe bandwidth"
+            value={s.link}
+            options={[8, 16, 24, 48]}
+            display={(v) => v + ' GB/s'}
+            onChange={(link) => update({ link }, 'bus')}
+          />
+        </>
+      )}
       <Segments
         label="Compute budget per GPU"
         value={s.compute}
@@ -300,10 +367,17 @@ export function MachineSettings({ s, update }: ControlsProps) {
         display={(v) => v + ' TFLOP/s'}
         onChange={(compute) => update({ compute }, 'stack')}
       />
-      <p>
-        Reduce the expert cache or assign layers to the CPU to offload weights. SSD streams them through a RAM
-        buffer on demand. Each GPU keeps at least one layer.
-      </p>
+      {devices[s.gpu].unified ? (
+        <p>
+          CPU and GPU read the same memory. This preset uses a single GPU and keeps all experts in the shared
+          pool. Allow room for macOS and other apps.
+        </p>
+      ) : (
+        <p>
+          Reduce the expert cache or assign layers to the CPU to offload weights. SSD streams them through a
+          RAM buffer on demand. Each GPU keeps at least one layer.
+        </p>
+      )}
     </>
   )
 }
@@ -325,7 +399,7 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
           <>
             <p>
               Explore a hypothetical variant of {m.name}. The preset supplies the head size and feed-forward
-              width.
+              width. {checkpoint(s) && 'Changing geometry or tensor type switches to a custom estimate.'}
             </p>
             <Slider
               label="Transformer layers"
@@ -381,13 +455,15 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
               onChange={(window) => update({ window }, 'cache')}
             />
             <small>Short teaching windows reuse slots, evicting the oldest keys and values first.</small>
-            <Segments
-              label="Effective PCIe bandwidth"
-              value={s.link}
-              options={[8, 16, 24, 48]}
-              display={(v) => v + ' GB/s'}
-              onChange={(link) => update({ link }, 'experts')}
-            />
+            {!devices[s.gpu].unified && (
+              <Segments
+                label="Effective PCIe bandwidth"
+                value={s.link}
+                options={[8, 16, 24, 48]}
+                display={(v) => v + ' GB/s'}
+                onChange={(link) => update({ link }, 'experts')}
+              />
+            )}
             <Slider
               label="Prior context in tokens"
               min={0}
@@ -403,32 +479,38 @@ function Advanced({ s, update, lesson }: ControlsProps & { lesson: number }) {
               value={s.batch}
               onChange={(batch) => update({ batch }, 'cache')}
             />
-            <Slider
-              label="Layers on CPU"
-              min={0}
-              max={s.layers - s.cards}
-              value={s.cpu}
-              onChange={(cpu) => update({ cpu }, 'stack')}
-            />
-            {s.experts > 0 && (
-              <Slider
-                label="GPU expert cache per layer"
-                min={s.active}
-                max={s.experts}
-                value={s.cache}
-                display={s.cache + ' / ' + s.experts}
-                onChange={(cache) => update({ cache }, 'experts')}
-              />
+            {!devices[s.gpu].unified && (
+              <>
+                <Slider
+                  label="Layers on CPU"
+                  min={0}
+                  max={s.layers - s.cards}
+                  value={s.cpu}
+                  onChange={(cpu) => update({ cpu }, 'stack')}
+                />
+                {s.experts > 0 && (
+                  <Slider
+                    label="GPU expert cache per layer"
+                    min={s.active}
+                    max={s.experts}
+                    value={s.cache}
+                    display={s.cache + ' / ' + s.experts}
+                    onChange={(cache) => update({ cache }, 'experts')}
+                  />
+                )}
+              </>
             )}
             <Switch
               label="Flash Attention"
               value={s.flash}
               toggle={() => update({ flash: !s.flash }, 'activation')}
             />
-            <p>
-              Choose RAM or SSD for offloaded weights under Hardware. A smaller expert cache saves GPU memory
-              but can require more transfers on each pass.
-            </p>
+            {!devices[s.gpu].unified && (
+              <p>
+                Choose RAM or SSD for offloaded weights under Hardware. A smaller expert cache saves GPU
+                memory but can require more transfers on each pass.
+              </p>
+            )}
           </>
         )}
         {tab === 3 && <MachineSettings s={s} update={update} />}
@@ -516,14 +598,30 @@ export function Parameters({
           <Layers /> Model
         </h3>
         <ModelSelect s={s} update={update} />
-        <Segments
-          label="Weight precision"
-          tip="Each weight uses this many bits. Lower precision saves memory but can lose detail. Here INT4 uses a quarter of the weight storage of FP16."
-          options={Number.isInteger(s.bits) ? [16, 8, 4] : [16, 8, 4, s.bits]}
-          value={s.bits}
-          display={bitsLabel}
-          onChange={(bits) => update({ bits }, 'memory')}
-        />
+        <VariantSelect s={s} update={update} />
+        <div className="field">
+          <span className="label">Hardware</span>
+          <DeviceSelect s={s} update={update} />
+        </div>
+        {models[s.model].hybrid && (
+          <Segments
+            label="N-gram table"
+            options={['Memory', 'SSD']}
+            value={s.tableOnDisk ? 'SSD' : 'Memory'}
+            tip="Keep the lookup table in RAM or unified memory, or access it on SSD. SSD mode excludes OS page caching and lookup latency."
+            onChange={(v) => update({ tableOnDisk: v === 'SSD' }, 'memory')}
+          />
+        )}
+        {!checkpoint(s) && (
+          <Segments
+            label="Weight precision"
+            tip="Each weight uses this many bits. Lower precision saves memory but can lose detail. Here INT4 uses a quarter of the weight storage of FP16."
+            options={Number.isInteger(s.bits) ? [16, 8, 4] : [16, 8, 4, s.bits]}
+            value={s.bits}
+            display={bitsLabel}
+            onChange={(bits) => update({ bits }, 'memory')}
+          />
+        )}
         {!!s.experts && (
           <Slider
             label={models[s.model].hybrid ? 'Routed experts' : 'Active experts'}
@@ -560,7 +658,7 @@ export function Parameters({
           display={bitsLabel}
           onChange={(kvBits) => update({ kvBits }, 'cache')}
         />
-        {!!s.experts && (
+        {!!s.experts && !devices[s.gpu].unified && (
           <Slider
             label="Expert cache"
             tip="Expert weights kept in GPU memory per layer. When a needed expert is missing, its weights travel from system RAM."

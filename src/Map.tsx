@@ -1,9 +1,12 @@
 import { useLevel } from './Detail'
-import { useId, type ReactNode } from 'react'
+import { Weights } from './Weights'
+import { useState, useId, type ReactNode } from 'react'
 import {
   indices,
   bitsLabel,
   cacheElements,
+  expertBits,
+  models,
   type Settings,
   type Part,
   type Frame,
@@ -147,7 +150,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
     reasoning: [720, 404],
   }
 
-  const depth = 6 + s.bits * 0.85
+  const depth = 6 + expertBits(s) * 0.85
   const rows = s.experts === 256 ? 16 : 8
   const columns = s.experts / rows
   function expertPosition(id: number) {
@@ -163,7 +166,7 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
   const widthScale = Math.sqrt(s.width / m.width)
   const density = Math.round([4, 16, 22, 28][level] * widthScale)
   const stackCount = Math.min(8, Math.ceil((s.layers - 1) / 8))
-  const spacing = 7 + s.bits * 0.32
+  const spacing = 7 + expertBits(s) * 0.32
   const stackTop = 490 - spacing * (stackCount - 1)
   const point =
     frame?.stage === 'sweep'
@@ -527,11 +530,34 @@ export function ModelMap({ s, frame, part, select, layer, hoverExpert, onHoverEx
   )
 }
 
-export function MemoryMap({ s, part, select, frame }: MapProps) {
+export function MemoryMap(props: MapProps & { compact?: boolean }) {
+  const [allocation, setAllocation] = useState(!models[props.s.model].hybrid)
+  const tabs = !props.compact && (
+    <div className="tabs memory-tabs">
+      <button aria-pressed={!allocation} onClick={() => setAllocation(false)}>
+        Weights
+      </button>
+      <button aria-pressed={allocation} onClick={() => setAllocation(true)}>
+        Allocation
+      </button>
+    </div>
+  )
+  if (!props.compact && !allocation)
+    return (
+      <div className="memory-map">
+        {tabs}
+        <Weights s={props.s} />
+      </div>
+    )
+  return <Allocation {...props} tabs={tabs} />
+}
+
+function Allocation({ s, part, select, frame, tabs }: MapProps & { tabs: ReactNode }) {
   const {
     used,
     parts,
     totalMemory,
+    unified,
     exceeds,
     largest,
     host,
@@ -553,8 +579,9 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
   })
   return (
     <div className={'memory-map ' + (level === 0 ? 'simple-memory' : level >= 2 ? 'detail-memory' : '')}>
+      {tabs}
       <div className="row">
-        <h2>GPU allocation</h2>
+        <h2>{unified ? 'Unified memory' : 'GPU allocation'}</h2>
         <small>
           {size(used)} / {totalMemory} GiB
         </small>
@@ -608,12 +635,15 @@ export function MemoryMap({ s, part, select, frame }: MapProps) {
       </div>
       {!!ngram && (
         <p>
-          {size(gpu.state)} fixed state · {size(gpu.index)} sparse index · {size(ngram)} n-gram table in RAM
+          {size(gpu.state)} fixed state · {size(gpu.index)} sparse index · {size(ngram)} n-gram table{' '}
+          {s.tableOnDisk ? 'on SSD' : unified ? 'in shared memory' : 'in RAM'}
         </p>
       )}
-      <p>
-        {s.backing} · {size(host)} of weights offloaded
-      </p>
+      {!unified && (
+        <p>
+          {s.backing} · {size(host)} of weights offloaded
+        </p>
+      )}
     </div>
   )
 }

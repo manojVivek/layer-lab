@@ -1,3 +1,4 @@
+import { backbone, checkpoints, tableParams, draftParams, routedParams } from './checkpoints.ts'
 export const models = [
   {
     name: 'Qwen3-30B-A3B',
@@ -57,10 +58,13 @@ export const devices = [
   { name: 'RTX 5060 Ti', memory: 16, bandwidth: 448 },
   { name: 'A6000', memory: 48, bandwidth: 768 },
   { name: 'H100 SXM', memory: 80, bandwidth: 3350 },
+  { name: 'M4 Max', memory: 64, bandwidth: 546, unified: true },
 ]
 
 export const initial = {
   model: 0,
+  variant: '',
+  tableOnDisk: false,
   gpu: 2,
   cards: 1,
   disk: 5,
@@ -151,6 +155,8 @@ export function preset(s: Settings, model: number) {
   const { layers, groups, width, experts } = models[model]
   return {
     ...s,
+    variant: '',
+    tableOnDisk: false,
     mla: false,
     model,
     layers,
@@ -161,6 +167,47 @@ export function preset(s: Settings, model: number) {
     cache: experts,
     cpu: 0,
   }
+}
+
+export function checkpoint(s: Settings) {
+  return models[s.model].hybrid ? checkpoints.find((c) => c.name === s.variant) : undefined
+}
+export const formatName = (s: Settings) => checkpoint(s)?.name ?? bitsLabel(s.bits)
+export const expertBits = (s: Settings) => {
+  const file = checkpoint(s)
+  return file ? (file.routed * 8) / routedParams : s.bits
+}
+
+// The same transitions apply in the main view and the comparison editor.
+export function configure(s: Settings, change: Partial<Settings>) {
+  const next = { ...s, ...change }
+  if (change.variant && change.variant !== s.variant && change.model === undefined) {
+    // Restore the published architecture after a custom experiment, keeping runtime controls.
+    const m = models[s.model]
+    Object.assign(next, {
+      width: m.width,
+      layers: m.layers,
+      experts: m.experts,
+      groups: m.groups,
+      mla: false,
+      cpu: Math.min(s.cpu, m.layers - s.cards),
+      cache: s.cache === s.experts ? m.experts : s.cache,
+    })
+  }
+  const m = models[next.model]
+  if (
+    !m.hybrid ||
+    next.layers !== m.layers ||
+    next.width !== m.width ||
+    next.experts !== m.experts ||
+    next.mla ||
+    next.groups !== m.groups ||
+    (change.bits !== undefined && change.variant === undefined)
+  )
+    next.variant = ''
+  if (devices[next.gpu].unified)
+    Object.assign(next, { cards: 1, cpu: 0, cache: next.experts, backing: 'RAM' })
+  return next
 }
 
 export function layerDevice(s: Settings, layer: number) {
@@ -177,10 +224,16 @@ export function measure(s: Settings) {
   const ends = (m.tied ? 1 : 2) * embed + s.width
   const ffn = expertWeights(s)
   const packed = (parameters: number) => (parameters * s.bits) / 8 / gib
-  // Qwen4's n-gram table stays in host RAM. The optional draft module lives on GPU 1.
-  // Both are additional to the advertised 35B text backbone.
-  const ngram = m.hybrid ? packed(10_000_000 * 2048) : 0
-  const draftWeights = m.hybrid && s.mtp ? packed(2e9) : 0
+  const file = checkpoint(s)
+  const unified = !!device.unified
+  const ngram = file ? file.table / gib : m.hybrid ? packed(tableParams) : 0
+  const draft = file ? file.draft / gib : m.hybrid ? packed(draftParams) : 0
+  const draftWeights = s.mtp ? draft : 0
+  const tableRAM = s.tableOnDisk ? 0 : ngram
+  const sharedTable = unified ? tableRAM : 0
+  const expertBytes = (ffn * expertBits(s)) / 8
+  const endWeights = file ? (file.embed + file.head) / gib : packed(ends)
+  const headBytes = file?.head ?? (embed * s.bits) / 8
   const capacity = s.window || s.context
   const kvBytes = (cacheElements(s) * s.kvBits) / 8
   // Gated queries and a 4-query, 1-key indexer in Qwen Sparse Attention.
@@ -200,21 +253,39 @@ export function measure(s: Settings) {
     const common = fixed * count + kvLayers * attention + linear * delta
     const active = common + count * ffn * (s.active || 1)
     const total = common + count * ffn * (s.experts || 1)
+    // Mixed files use the measured payload per group, averaged over layers for sharding.
+    const weightBytes = file ? ((file.routed + file.rest) * count) / m.layers : (total * s.bits) / 8
+    const activeBytes = file
+      ? (((file.routed * s.active) / m.experts + file.rest) * count) / m.layers
+      : (active * s.bits) / 8
     const kvPerToken = kvLayers * kvBytes
     const kv = (s.batch * capacity * kvPerToken) / gib
     // FP32 recurrent matrices, three FP16 convolution history rows and one
     // FP16 index key per four positions in each sparse attention layer.
     const state = (s.batch * linear * (32 * 128 * 128 * 4 + 3 * 8192 * 2)) / gib
     const index = m.hybrid && !s.mla ? (s.batch * kvLayers * Math.ceil(capacity / 4) * 128 * 2) / gib : 0
-    return { count, kvLayers, linear, active, total, kvPerToken, kv, state, index, cache: kv + state + index }
+    return {
+      weightBytes,
+      activeBytes,
+      count,
+      kvLayers,
+      linear,
+      active,
+      total,
+      kvPerToken,
+      kv,
+      state,
+      index,
+      cache: kv + state + index,
+    }
   }
   const gpu = section(1, gpuLayers)
   const cpu = section(gpuLayers + 1, s.layers)
-  const total = gpu.total + cpu.total + ends
+  const total = file ? backbone : gpu.total + cpu.total + ends
   const active = gpu.active + cpu.active + ends - (m.hybrid ? embed - s.width : 0)
-  const offloaded = ffn * (s.experts - s.cache)
-  const weights = packed(gpu.total - offloaded * gpuLayers + ends) + draftWeights
-  const host = packed(cpu.total + offloaded * gpuLayers)
+  const offloaded = expertBytes * (s.experts - s.cache)
+  const weights = (gpu.weightBytes - offloaded * gpuLayers) / gib + endWeights + draftWeights
+  const host = (cpu.weightBytes + offloaded * gpuLayers) / gib
   const { kv, kvPerToken } = gpu
   // A teaching estimate for one prefill chunk with FP16 intermediates.
   const chunk = Math.min(s.context, 512)
@@ -227,26 +298,27 @@ export function measure(s: Settings) {
     gib
   const runtime = 0.75 * s.cards
   const allocatedActivations = activation * s.cards
-  const used = weights + gpu.cache + allocatedActivations + runtime
+  const used = weights + sharedTable + gpu.cache + allocatedActivations + runtime
   const totalMemory = device.memory * s.cards
   // Input and output live together on the first device, including tied embeddings.
   const shards = indices(s.cards).map((id) => {
     const first = Math.ceil((id * gpuLayers) / s.cards) + 1
     const last = Math.ceil(((id + 1) * gpuLayers) / s.cards)
-    const { count, total, cache } = section(first, last)
-    const localWeights = packed(total - count * offloaded) + (id === 0 ? packed(ends) + draftWeights : 0)
+    const { count, weightBytes, cache } = section(first, last)
+    const localWeights =
+      (weightBytes - count * offloaded) / gib + (id === 0 ? endWeights + draftWeights + sharedTable : 0)
     const peak = localWeights + cache + activation + runtime / s.cards
     return { id, first, last, count, weights: localWeights, cache, peak }
   })
   const largest = shards.reduce((a, b) => (a.peak >= b.peak ? a : b))
   const exceeds = largest.peak > device.memory
   const parts = [
-    { id: 'memory', name: 'Model weights', value: weights, color: '#a597f5' },
+    { id: 'memory', name: 'Model weights', value: weights + sharedTable, color: '#a597f5' },
     { id: 'cache', name: m.hybrid ? 'KV + state' : 'KV cache', value: gpu.cache, color: '#64cdb0' },
     { id: 'activation', name: 'Activations', value: allocatedActivations, color: '#ff995e' },
     { id: 'runtime', name: 'Runtime overhead', value: runtime, color: '#9ebbe4' },
   ] as const
-  const readMs = ((gpu.active + embed) * s.bits) / 8 / (device.bandwidth * 1e6)
+  const readMs = (gpu.activeBytes + headBytes) / (device.bandwidth * 1e6)
   return {
     m,
     device,
@@ -260,6 +332,12 @@ export function measure(s: Settings) {
     firstLayer: section(1, 1).total,
     historyBudget,
     ngram,
+    tableRAM,
+    draft,
+    file,
+    unified,
+    headBytes,
+    expertBytes,
     draftWeights,
     embed,
     total,
@@ -416,7 +494,7 @@ function expertWeights(s: Settings) {
   return 3 * s.width * models[s.model].intermediate
 }
 export function transfer(s: Settings, experts: number) {
-  const bytes = ((expertWeights(s) * s.bits) / 8) * experts
+  const bytes = devices[s.gpu].unified ? 0 : ((expertWeights(s) * expertBits(s)) / 8) * experts
   return { bytes, volume: bytes ? size(bytes / gib) : '0 MiB', ms: bytes / (s.link * 1e6) }
 }
 
